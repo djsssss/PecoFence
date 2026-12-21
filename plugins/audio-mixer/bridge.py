@@ -1140,6 +1140,9 @@ class BridgeState:
         self.pinned_muted_tabs: Dict[str, eng.AudioTab] = {}
         self.core_audio_muted_tokens: Dict[str, str] = {}
         self.pinned_muted_apps: set = set()
+        # 主音量静音时连带静音的会话 key（仅记录原本未静音的会话，取消主静音时精准恢复）
+        self.master_mute_active: bool = False
+        self.master_muted_keys: set = set()
         self.seq = 0
         self.ts = 0.0
 
@@ -1190,21 +1193,51 @@ class BridgeState:
                         elif action == "mute":
                             key = str(payload.get("key", ""))
                             muted = bool(payload.get("muted", False))
-                            ok = audio.set_mute(key, muted)
-                            box["ok"] = ok
-                            with self.lock:
-                                if key == "MASTER" and self.master:
-                                    self.master.muted = muted
-                                elif key != "MASTER":
+                            if key == "MASTER":
+                                ep_ok = audio.set_mute("MASTER", muted)
+                                if muted:
+                                    with self.lock:
+                                        excl = set(self.pinned_muted_apps)
+                                    newly_muted = audio.mute_unmuted_sessions(excl)
+                                    with self.lock:
+                                        self.master_mute_active = True
+                                        self.master_muted_keys.update(newly_muted)
+                                        if self.master:
+                                            self.master.muted = True
+                                        for a in self.apps:
+                                            if a.key in newly_muted:
+                                                a.muted = True
+                                        self.seq += 1
+                                    box["ok"] = bool(ep_ok or newly_muted)
+                                else:
+                                    with self.lock:
+                                        restore_keys = set(self.master_muted_keys) - set(self.pinned_muted_apps)
+                                        self.master_mute_active = False
+                                        self.master_muted_keys.clear()
+                                    sess_ok = audio.unmute_session_keys(restore_keys) if restore_keys else False
+                                    with self.lock:
+                                        if self.master:
+                                            self.master.muted = False
+                                        for a in self.apps:
+                                            if a.key in restore_keys:
+                                                a.muted = False
+                                        self.seq += 1
+                                    box["ok"] = bool(ep_ok or sess_ok)
+                            else:
+                                ok = audio.set_mute(key, muted)
+                                box["ok"] = ok
+                                with self.lock:
                                     if ok:
                                         if muted:
                                             self.pinned_muted_apps.add(key)
+                                            self.master_muted_keys.discard(key)
                                         else:
                                             self.pinned_muted_apps.discard(key)
+                                            self.master_muted_keys.discard(key)
                                         for a in self.apps:
                                             if a.key == key:
                                                 a.muted = muted
-                                self.seq += 1
+                                    self.seq += 1
                         elif action == "mute_all":
                             muted = bool(payload.get("muted", False))
                             ok = audio.set_mute("ALL_APPS", muted)
@@ -1235,12 +1268,40 @@ class BridgeState:
                 except Exception:
                     master, apps = None, []
 
+                # 同步外部静音键/任务栏切换，并兜底静音主静音期间新出现的未静音会话
+                restore_now = None
+                mute_excl = None
+                with self.lock:
+                    if self.master_mute_active and master is not None:
+                        if not master.muted:
+                            restore_now = set(self.master_muted_keys) - set(self.pinned_muted_apps)
+                            self.master_mute_active = False
+                            self.master_muted_keys.clear()
+                        elif any(not a.muted and a.key not in self.pinned_muted_apps for a in apps):
+                            mute_excl = set(self.pinned_muted_apps)
+                if restore_now:
+                    audio.unmute_session_keys(restore_now)
+                    for a in apps:
+                        if a.key in restore_now:
+                            a.muted = False
+                elif mute_excl is not None:
+                    added = audio.mute_unmuted_sessions(mute_excl)
+                    if added:
+                        with self.lock:
+                            self.master_muted_keys.update(added)
+                        for a in apps:
+                            if a.key in added:
+                                a.muted = True
+
                 with self.lock:
                     self.master = master
                     self.apps = apps
-                    # 自动清理已退出的静音应用记录
-                    alive_keys = {a.key for a in apps if not a.is_system}
-                    self.pinned_muted_apps.intersection_update(alive_keys)
+                    # 仅在读取成功时清理已退出的静音应用记录，避免偶发 COM 失败误清记忆
+                    if master is not None:
+                        alive_keys = {a.key for a in apps if not a.is_system}
+                        self.pinned_muted_apps.intersection_update(alive_keys)
+                        alive_all = {a.key for a in apps}
+                        self.master_muted_keys.intersection_update(alive_all)
                     self.seq += 1
                     self.ts = time.time()
 
@@ -1460,6 +1521,7 @@ class BridgeState:
                     "state": a.state,
                     "volume": round(a.volume, 4),
                     "muted": a.muted,
+                    "masterMuted": (a.key in self.master_muted_keys),
                     "pinnedMuted": (a.key in self.pinned_muted_apps),
                     "peak": round(a.peak, 4),
                     "hwnd": a.hwnd,

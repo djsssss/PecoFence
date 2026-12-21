@@ -61,11 +61,11 @@ function buildRenderSig(data, isOnline) {
   if (!isOnline || !data) return "offline:" + cardTheme;
   const tabs = (data.tabs || []).map((t) => `${t.token}|${t.state}|${t.title}|${t.siteName || ""}|${t.siteDomain || ""}|${t.hasMuteBtn ? 1 : 0}`).join(";");
   const apps = (data.apps || [])
-    .filter((a) => !a.isBrowser && !a.isSystem && ((!a.muted && a.peak > PEAK_THRESHOLD) || a.pinnedMuted))
-    .map((a) => `${a.key}|${a.muted ? 1 : 0}|${a.pinnedMuted ? 1 : 0}|${a.windowTitle || ""}`)
+    .filter((a) => !a.isBrowser && !a.isSystem && (((!a.muted || a.masterMuted) && a.peak > PEAK_THRESHOLD) || a.pinnedMuted))
+    .map((a) => `${a.key}|${a.muted ? 1 : 0}|${a.masterMuted ? 1 : 0}|${a.pinnedMuted ? 1 : 0}|${a.windowTitle || ""}`)
     .join(";");
   const m = data.master
-    ? `${Math.round(clamp01(data.master.volume) * 100)}|${data.master.muted ? 1 : 0}|${data.master.peak > PEAK_THRESHOLD ? 1 : 0}`
+    ? `${Math.round(clamp01(data.master.volume) * 100)}|${data.master.muted ? 1 : 0}|${data.master.peak > PEAK_THRESHOLD ? 1 : 0}|${holdMuted === null ? "" : (holdMuted ? 1 : 0)}`
     : "";
   const t = toast && Date.now() < toastUntil ? toast : "";
   return `${cardTheme}#${m}#${tabs}#${apps}#${t}`;
@@ -398,6 +398,12 @@ function render() {
     return;
   }
 
+  const serverMuted = !!(state.master && state.master.muted);
+  if (holdMuted !== null) {
+    if (serverMuted === holdMuted || now > holdMutedUntil) holdMuted = null;
+  }
+  const displayMuted = holdMuted !== null ? holdMuted : serverMuted;
+
   const tabs = state.tabs || [];
   const apps = state.apps || [];
   const playingTabs = tabs.filter((t) => t.state === "playing");
@@ -405,9 +411,9 @@ function render() {
     (a) =>
       !a.isBrowser &&
       !a.isSystem &&
-      ((!a.muted && a.peak > PEAK_THRESHOLD) || a.pinnedMuted)
+      (((!a.muted || a.masterMuted) && a.peak > PEAK_THRESHOLD) || a.pinnedMuted)
   );
-  const liveAppsCount = playingApps.filter((a) => !a.muted && a.peak > PEAK_THRESHOLD).length;
+  const liveAppsCount = playingApps.filter((a) => (!a.muted || a.masterMuted) && a.peak > PEAK_THRESHOLD).length;
   const activeTotal = playingTabs.length + liveAppsCount;
   const hasAnyLive = tabs.length > 0 || playingApps.length > 0;
 
@@ -418,6 +424,13 @@ function render() {
   ];
   if (toast && now < toastUntil) {
     headerCells.push({ text: toast, color: p.accent, align: "right" });
+  } else if (displayMuted) {
+    headerCells.push({
+      text: "已静音",
+      bold: false,
+      color: p.dim,
+      align: "right",
+    });
   } else {
     headerCells.push({
       text: activeTotal > 0 ? `${activeTotal} 播放中` : "0 播放中",
@@ -433,7 +446,8 @@ function render() {
   let renderedLive = 0;
   for (let i = 0; i < tabs.length; i++) {
     const t = tabs[i];
-    const isPlay = t.state === "playing";
+    const tabOwnPlay = t.state === "playing";
+    const isPlay = tabOwnPlay && !displayMuted;
     const iconFile = ensureAppIcon(t.exe, t.pid);
     const parsed = splitSiteAndTitle(t.title, t.browser);
     // 任意小网站自动兜底：若规则未命中或标题未带站名，自动使用桥接层从浏览器历史解析的站点名/域名
@@ -441,7 +455,7 @@ function render() {
     const siteLabel = (isFallbackBrowser && t.siteName) ? t.siteName : parsed.site;
     const pageLabel = parsed.page || t.title;
     const favFile = ensureSiteIcon(siteLabel, t.siteDomain, t.siteUrl, t.exe);
-    const statusLabel = isPlay ? "正在播放" : "已静音";
+    const statusLabel = !tabOwnPlay ? "已静音" : displayMuted ? "系统已静音" : "正在播放";
     const tipTags = [t.browser];
     if (t.siteDomain) tipTags.push(t.siteDomain);
     if (t.winCount > 1) tipTags.push("窗" + t.winIndex);
@@ -512,7 +526,7 @@ function render() {
           height: 18,
           gap: 6,
           align: "center",
-          tip: "取消此标签静音",
+          tip: tabOwnPlay ? "系统已静音（点击静音此标签页）" : "取消此标签静音",
         });
       }
     }
@@ -532,9 +546,10 @@ function render() {
   // ---------- 5. 正在发声的桌面应用 ----------
   for (let i = 0; i < playingApps.length; i++) {
     const a = playingApps[i];
-    const isAppPlay = !a.muted;
+    const appOwnPlay = !a.muted || !!a.masterMuted;
+    const isAppPlay = appOwnPlay && !displayMuted;
     const iconFile = ensureAppIcon(a.exe, a.pid);
-    const subtitle = a.windowTitle || (isAppPlay ? "应用正在发声" : "已静音");
+    const subtitle = a.windowTitle || (isAppPlay ? "应用正在发声" : displayMuted && appOwnPlay ? "系统已静音" : "已静音");
 
     const cells = [];
     if (iconFile) {
@@ -589,13 +604,13 @@ function render() {
       });
     } else {
       cells.push({
-        id: "aunmute:" + a.key,
+        id: (appOwnPlay ? "amute:" : "aunmute:") + a.key,
         image: muteIconFile(),
         width: 22,
         height: 18,
         gap: 6,
         align: "center",
-        tip: `取消静音 ${a.name}`,
+        tip: appOwnPlay ? `系统已静音（点击静音 ${a.name}）` : `取消静音 ${a.name}`,
       });
     }
 
@@ -643,13 +658,7 @@ function render() {
   // ---------- 2. 系统主音量控制（固定） ----------
   if (state.master) {
     const serverVol = clamp01(state.master.volume);
-    const serverMuted = !!state.master.muted;
     const serverSeq = Number(state.seq) || 0;
-
-    if (holdMuted !== null) {
-      if (serverMuted === holdMuted || now > holdMutedUntil) holdMuted = null;
-    }
-    const displayMuted = holdMuted !== null ? holdMuted : serverMuted;
 
     let displayVol = serverVol;
     if (holdVol !== null) {
@@ -693,7 +702,10 @@ function render() {
         {
           id: "master:vol",
           slider: displayVol,
-          tip: `拖动调节系统声音 (${pct}%)`,
+          color: displayMuted ? p.dim : undefined,
+          tip: displayMuted
+            ? `系统已静音 (${pct}%)，拖动调节音量`
+            : `拖动调节系统声音 (${pct}%)`,
         },
         {
           text: String(pct),
@@ -706,7 +718,7 @@ function render() {
     });
   }
 
-  const caption = activeTotal > 0 ? `${activeTotal} 处发声` : "安静";
+  const caption = displayMuted ? "已静音" : activeTotal > 0 ? `${activeTotal} 处发声` : "安静";
   pf.show({ caption, rows, menu, surface: currentSurface() });
 }
 
@@ -715,8 +727,16 @@ function poll() {
   polling = true;
   apiGet("/state")
     .then((data) => {
-      if (typeof data.seq === "number" && data.seq < lastSeenSeq) return;
-      if (typeof data.seq === "number") lastSeenSeq = data.seq;
+      if (typeof data.seq === "number") {
+        // 桥接服务重启后 seq 会从 0 重新计数；离线重连或 seq 大幅回退时重置基线
+        if (!online || lastSeenSeq - data.seq > 50) {
+          lastSeenSeq = data.seq;
+        } else if (data.seq < lastSeenSeq) {
+          return;
+        } else {
+          lastSeenSeq = data.seq;
+        }
+      }
       state = data;
       online = true;
     })
@@ -775,10 +795,22 @@ function handleAction(id) {
     const next = !cur;
     holdMuted = next;
     holdMutedUntil = Date.now() + 1600;
+    lastRenderSig = "";
     render();
     apiPost("/mute", { key: "MASTER", muted: next })
-      .then(() => poll())
-      .catch(() => showToast("操作失败"));
+      .then((res) => {
+        if (res && !res.ok) {
+          holdMuted = null;
+          lastRenderSig = "";
+          showToast("静音失败");
+        }
+        poll();
+      })
+      .catch(() => {
+        holdMuted = null;
+        lastRenderSig = "";
+        showToast("操作失败");
+      });
     return;
   }
   if (id.indexOf("tjump:") === 0) {

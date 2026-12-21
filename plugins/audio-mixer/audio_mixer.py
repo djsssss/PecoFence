@@ -823,6 +823,35 @@ class CoreAudioController:
             release(dev)
         return master, apps
 
+    def _default_devices(self) -> List[ctypes.c_void_p]:
+        """返回去重后的 eConsole / eMultimedia / eCommunications 默认渲染设备列表（调用方负责 release）。"""
+        devices: List[ctypes.c_void_p] = []
+        seen_ids = set()
+        for role in (0, 1, 2):
+            rdev = ctypes.c_void_p()
+            hr_d = call_vt(
+                self.enum,
+                4,
+                ctypes.c_long,
+                (ctypes.c_int, 0),
+                (ctypes.c_int, role),
+                (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(rdev)),
+            )
+            if hr_d != 0 or not rdev.value:
+                continue
+            id_ptr = ctypes.c_wchar_p()
+            did = None
+            if call_vt(rdev, 5, ctypes.c_long, (ctypes.POINTER(ctypes.c_wchar_p), ctypes.byref(id_ptr))) == 0 and id_ptr.value:
+                did = id_ptr.value
+                ole32.CoTaskMemFree(id_ptr)
+            if did and did in seen_ids:
+                release(rdev)
+                continue
+            if did:
+                seen_ids.add(did)
+            devices.append(rdev)
+        return devices
+
     def _for_each_matching_session(self, key: str, fn) -> bool:
         dev = self._get_default_device()
         if not dev:
@@ -830,13 +859,19 @@ class CoreAudioController:
         hit = False
         try:
             if key == "MASTER":
-                epv = self._activate(dev, IID_IAudioEndpointVolume)
-                if epv:
+                # 覆盖 eConsole / eMultimedia / eCommunications 三个默认角色（按设备 ID 去重），
+                # 确保耳机、桌面应用与通讯软件的声音都能一并静音/恢复
+                for rdev in self._default_devices():
                     try:
-                        fn("master", epv)
-                        hit = True
+                        epv = self._activate(rdev, IID_IAudioEndpointVolume)
+                        if epv:
+                            try:
+                                if fn("master", epv):
+                                    hit = True
+                            finally:
+                                release(epv)
                     finally:
-                        release(epv)
+                        release(rdev)
                 return hit
 
             mgr = self._activate(dev, IID_IAudioSessionManager2)
@@ -879,8 +914,8 @@ class CoreAudioController:
                         sav = qi(ctl, IID_ISimpleAudioVolume)
                         if sav:
                             try:
-                                fn("session", sav)
-                                hit = True
+                                if fn("session", sav):
+                                    hit = True
                             finally:
                                 release(sav)
                 finally:
@@ -897,9 +932,10 @@ class CoreAudioController:
 
         def _apply(kind, obj):
             if kind == "master":
-                call_vt(obj, 7, ctypes.c_long, (ctypes.c_float, vol), (ctypes.c_void_p, None))
+                hr = call_vt(obj, 7, ctypes.c_long, (ctypes.c_float, vol), (ctypes.c_void_p, None))
             else:
-                call_vt(obj, 3, ctypes.c_long, (ctypes.c_float, vol), (ctypes.c_void_p, None))
+                hr = call_vt(obj, 3, ctypes.c_long, (ctypes.c_float, vol), (ctypes.c_void_p, None))
+            return hr in (0, 1)
 
         return self._for_each_matching_session(key, _apply)
 
@@ -908,11 +944,118 @@ class CoreAudioController:
 
         def _apply(kind, obj):
             if kind == "master":
-                call_vt(obj, 14, ctypes.c_long, (wt.BOOL, m), (ctypes.c_void_p, None))
+                hr = call_vt(obj, 14, ctypes.c_long, (wt.BOOL, m), (ctypes.c_void_p, None))
             else:
-                call_vt(obj, 5, ctypes.c_long, (wt.BOOL, m), (ctypes.c_void_p, None))
+                hr = call_vt(obj, 5, ctypes.c_long, (wt.BOOL, m), (ctypes.c_void_p, None))
+            return hr in (0, 1)
 
         return self._for_each_matching_session(key, _apply)
+
+    def _session_key(self, ctl) -> str:
+        ctl2 = qi(ctl, IID_IAudioSessionControl2)
+        pid = 0
+        is_sys = False
+        if ctl2:
+            pv = wt.DWORD()
+            if call_vt(ctl2, 14, ctypes.c_long, (ctypes.POINTER(wt.DWORD), ctypes.byref(pv))) == 0:
+                pid = int(pv.value)
+            is_sys = call_vt(ctl2, 15, ctypes.c_long) == 0
+            release(ctl2)
+        if is_sys or pid == 0:
+            return "SYS"
+        exe = _pid_exe_name(pid)
+        if not exe:
+            return f"exe:pid-{pid}"
+        return f"exe:{exe.lower()}"
+
+    def mute_unmuted_sessions(self, excluded_keys: Optional[set] = None) -> set:
+        """静音所有默认输出设备上当前未静音的音频会话（含系统提示音），返回本次新静音的会话 key 集合。"""
+        excluded = excluded_keys or set()
+        newly_muted = set()
+        for rdev in self._default_devices():
+            try:
+                mgr = self._activate(rdev, IID_IAudioSessionManager2)
+                if not mgr:
+                    continue
+                sen = ctypes.c_void_p()
+                if call_vt(mgr, 5, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(sen))) != 0 or not sen.value:
+                    release(mgr)
+                    continue
+                try:
+                    count = ctypes.c_int()
+                    call_vt(sen, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_int), ctypes.byref(count)))
+                    for i in range(max(0, count.value)):
+                        ctl = ctypes.c_void_p()
+                        if call_vt(sen, 4, ctypes.c_long, (ctypes.c_int, i), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(ctl))) != 0 or not ctl.value:
+                            continue
+                        try:
+                            state = ctypes.c_int()
+                            call_vt(ctl, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_int), ctypes.byref(state)))
+                            if state.value == 2:  # Expired
+                                continue
+                            skey = self._session_key(ctl)
+                            if skey in excluded:
+                                continue
+                            sav = qi(ctl, IID_ISimpleAudioVolume)
+                            if sav:
+                                try:
+                                    mv = wt.BOOL()
+                                    if call_vt(sav, 6, ctypes.c_long, (ctypes.POINTER(wt.BOOL), ctypes.byref(mv))) == 0 and not mv.value:
+                                        hr = call_vt(sav, 5, ctypes.c_long, (wt.BOOL, wt.BOOL(1)), (ctypes.c_void_p, None))
+                                        if hr in (0, 1):
+                                            newly_muted.add(skey)
+                                finally:
+                                    release(sav)
+                        finally:
+                            release(ctl)
+                finally:
+                    release(sen)
+                    release(mgr)
+            finally:
+                release(rdev)
+        return newly_muted
+
+    def unmute_session_keys(self, keys: set) -> bool:
+        """恢复指定 key 集合对应的音频会话静音状态。"""
+        if not keys:
+            return False
+        hit = False
+        for rdev in self._default_devices():
+            try:
+                mgr = self._activate(rdev, IID_IAudioSessionManager2)
+                if not mgr:
+                    continue
+                sen = ctypes.c_void_p()
+                if call_vt(mgr, 5, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(sen))) != 0 or not sen.value:
+                    release(mgr)
+                    continue
+                try:
+                    count = ctypes.c_int()
+                    call_vt(sen, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_int), ctypes.byref(count)))
+                    for i in range(max(0, count.value)):
+                        ctl = ctypes.c_void_p()
+                        if call_vt(sen, 4, ctypes.c_long, (ctypes.c_int, i), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(ctl))) != 0 or not ctl.value:
+                            continue
+                        try:
+                            skey = self._session_key(ctl)
+                            if skey not in keys:
+                                continue
+                            sav = qi(ctl, IID_ISimpleAudioVolume)
+                            if sav:
+                                try:
+                                    hr = call_vt(sav, 5, ctypes.c_long, (wt.BOOL, wt.BOOL(0)), (ctypes.c_void_p, None))
+                                    if hr in (0, 1):
+                                        hit = True
+                                finally:
+                                    release(sav)
+                        finally:
+                            release(ctl)
+                finally:
+                    release(sen)
+                    release(mgr)
+            finally:
+                release(rdev)
+        return hit
 
 
 # ---------------- UI Automation 浏览器标签 ----------------
