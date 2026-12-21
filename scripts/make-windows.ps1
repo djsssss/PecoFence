@@ -84,11 +84,28 @@ try {
   & $Python scripts/write-license-notices.py (Join-Path $common "THIRD-PARTY-LICENSES.txt")
   if ($LASTEXITCODE -ne 0) { throw "License notice generation failed" }
 
+  $pluginSrc = Join-Path $root "plugins/audio-mixer"
+  $hasPlugin = Test-Path -LiteralPath $pluginSrc -PathType Container
+  if ($hasPlugin) {
+    if (-not (Test-Path -LiteralPath $distRoot)) {
+      New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
+    }
+    $pluginManifest = Get-Content -LiteralPath (Join-Path $pluginSrc "plugin.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    $pluginZip = Join-Path $distRoot "audio-mixer-v$($pluginManifest.version).zip"
+    Compress-Archive -Path "$pluginSrc/*" -DestinationPath $pluginZip -Force
+    Write-Checksum $pluginZip
+  }
+
   $modes = switch ($Format) { "All" { "portable"; "installed" }; "Portable" { "portable" }; "Installer" { "installed" } }
   foreach ($mode in $modes) {
     $stage = Join-Path $stagingRoot "$baseName-$mode"
     Reset-Stage $stage
     Get-ChildItem -LiteralPath $common -File | Copy-Item -Destination $stage
+    if ($hasPlugin) {
+      $pluginDst = Join-Path $stage "local-plugins/audio-mixer"
+      New-Item -ItemType Directory -Path $pluginDst -Force | Out-Null
+      Copy-Item -Path "$pluginSrc/*" -Destination $pluginDst -Recurse -Force
+    }
     $guide = if ($mode -eq "portable") { "docs/PORTABLE.md" } else { "docs/INSTALLER.md" }
     Copy-Item -LiteralPath $guide -Destination (Join-Path $stage "README.md")
     if ($mode -eq "portable") {
