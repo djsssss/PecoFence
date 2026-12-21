@@ -833,6 +833,34 @@
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景</div><div class="s">图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.chameleon"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE71B;</span><div><div class="t">显示快捷方式箭头</div><div class="s">和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.shortcutArrows"></div></div>
+      <h3>图标模式外观</h3>
+      <div class="group">
+        <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t">磨砂样式预设</div><div class="s">实时应用到桌面上所有已切换为「图标模式」的格子</div></div></div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <select data-bind="iconTile.preset"><option value="darkGlass">深雾亚克力（推荐）</option><option value="lightGlass">浅雾液态玻璃</option><option value="minimal">极简微透</option></select>
+            <button id="iconTileReset" type="button">恢复默认</button>
+          </div></div>
+        <div class="card child"><div class="l"><div><div class="t">图标方块底色</div><div class="s">未展开时桌面图标方块的底色</div></div></div>
+          <select data-bind="iconTile.surface"><option value="followTheme">跟随主题</option><option value="dark">深色磨砂</option><option value="light">浅色磨砂</option><option value="pureWhite">纯白底</option><option value="clear">纯透明</option></select></div>
+        <div class="card child"><div class="l"><div><div class="t">底色同步展开面板</div><div class="s">关闭后可分别设置「外面图标方块」和「里面展开面板」的底色</div></div></div><div class="toggle" role="switch" tabindex="0" id="iconTileSyncSurface" data-bind="iconTile.syncSurface"></div></div>
+        <div class="card child" id="iconTilePanelSurfaceCard"><div class="l"><div><div class="t">展开面板底色</div><div class="s">图标模式点开后的面板底色</div></div></div>
+          <select data-bind="iconTile.panelSurface"><option value="followTheme">跟随主题</option><option value="dark">深色磨砂</option><option value="light">浅色磨砂</option><option value="pureWhite">纯白底</option><option value="clear">纯透明</option></select></div>
+        <div class="card child"><div class="l"><div><div class="t">图标方块大小</div><div class="s">统一调节所有图标模式方块的大小，拖完立即生效</div></div></div>
+          <div style="display:flex;gap:10px;align-items:center;min-width:190px"><input type="range" id="iconTileSize" min="44" max="80" step="2" style="flex:1"><span class="s" id="iconTileSizeVal" style="min-width:44px;text-align:right;font-variant-numeric:tabular-nums"></span></div></div>
+        <div class="card child"><div class="l"><div><div class="t">玻璃底色浓度</div><div class="s">数值越高，底色越实；越低，越通透</div></div></div>
+          <div style="display:flex;gap:10px;align-items:center;min-width:190px"><input type="range" id="iconTileAlpha" min="8" max="75" step="1" style="flex:1"><span class="s" id="iconTileAlphaVal" style="min-width:38px;text-align:right;font-variant-numeric:tabular-nums"></span></div></div>
+        <div class="card child"><div class="l"><div><div class="t">磨砂强度</div><div class="s">调节方块背景壁纸的柔和模糊与细腻颗粒</div></div></div>
+          <div style="display:flex;gap:10px;align-items:center;min-width:190px"><input type="range" id="iconTileFrost" min="0" max="100" step="1" style="flex:1"><span class="s" id="iconTileFrostVal" style="min-width:38px;text-align:right;font-variant-numeric:tabular-nums"></span></div></div>
+        <div class="card child"><div class="l"><div><div class="t">圆角半径</div></div></div>
+          <div style="display:flex;gap:10px;align-items:center;min-width:190px"><input type="range" id="iconTileRadius" min="8" max="24" step="1" style="flex:1"><span class="s" id="iconTileRadiusVal" style="min-width:38px;text-align:right;font-variant-numeric:tabular-nums"></span></div></div>
+        <div class="card child"><div class="l"><div><div class="t">内图标间距</div></div></div>
+          <div style="display:flex;gap:10px;align-items:center;min-width:190px"><input type="range" id="iconTileGap" min="2" max="8" step="0.5" style="flex:1"><span class="s" id="iconTileGapVal" style="min-width:38px;text-align:right;font-variant-numeric:tabular-nums"></span></div></div>
+        <div class="card child"><div class="l"><div><div class="t">高光边框亮度</div></div></div>
+          <div style="display:flex;gap:10px;align-items:center;min-width:190px"><input type="range" id="iconTileRim" min="8" max="60" step="1" style="flex:1"><span class="s" id="iconTileRimVal" style="min-width:38px;text-align:right;font-variant-numeric:tabular-nums"></span></div></div>
+        <div class="card child"><div class="l"><div><div class="t">数量角标样式</div></div></div>
+          <select data-bind="iconTile.badge"><option value="darkGlass">深雾玻璃</option><option value="lightGlass">浅雾白</option><option value="hoverOnly">悬停时才显示</option></select></div>
+        <div class="card child"><div class="l"><div><div class="t">角标放在右上角</div><div class="s">关闭时放在右下角</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="iconTile.badgeTop"></div></div>
+      </div>
       <h3>桌面与启动</h3>
       <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div><div class="s keep" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
       <div class="group">
@@ -925,6 +953,8 @@
       <div class="card"><div class="l"><span class="ic">&#xE721;</span><div><div class="t">标题前显示放大镜</div><div class="s">一眼看出这个栅栏会自己更新</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
       </div>
       <h3>外观</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t">栅栏底色</div><div class="s">可单独设为纯白底、深色磨砂、浅色磨砂或纯透明，与图标组展开面板一致</div></div></div>
+        <select id="fenceSurface" data-fence="surface"><option value="followTheme">跟随主题</option><option value="dark">深色磨砂</option><option value="light">浅色磨砂</option><option value="pureWhite">纯白底</option><option value="clear">纯透明</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE744;</span><div><div class="t">不透明度</div><div class="s">全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色</div></div></div>
         <select id="fenceOpacity" data-fence="opacity"><option value="transparent">全透明</option><option value="clear">更透明</option><option value="default">默认</option><option value="solid">更厚实</option></select></div>
       <div class="card" id="fenceTransparentOnHover" hidden><div class="l"><span class="ic">&#xE962;</span><div><div class="t">鼠标移入时保持透明</div><div class="s">鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="transparentOnHover"></div></div>
@@ -2142,7 +2172,7 @@
     return el;
   }
   const plLi = (x) => typeof x === 'string' ? plEl('li', '', x) : plFill(plEl('li'), ...x);
-  const plRemoveLabel = p => p.localSource ? t("移除") : t("卸载");
+  const plRemoveLabel = p => p.localSource ? t("卸载本地插件") : t("卸载");
   function plButton(p) {
     // Plain buttons in the list: blue only for 更新插件, which waits for the user.
     const asks = p.state === 'install' || p.state === 'confirm', b = plEl('button', p.state === 'confirm' && !state.plugins.held ? 'accent' : '');
@@ -2150,7 +2180,10 @@
       install: [t("安装"), () => plAsked(p)], confirm: [t("更新插件"), () => plAsked(p)],
       add: [t("添加到桌面"), () => send({ type: 'action', name: 'pluginAdd', id: p.id })],
       disabled: [plRemoveLabel(p), () => plAskUninstall(p)],
-      busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null],
+      busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null],
+      installed: p.localSource
+        ? [t("从桌面移除"), () => send({ type: 'action', name: 'pluginRemoveFences', id: p.id })]
+        : [t("已在桌面上"), null],
     }[p.state] || [];
     if (!text) return '';
     b.textContent = text;
@@ -2271,7 +2304,7 @@
     const lang = document.documentElement.lang || undefined;
     plShown = [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang));
     for (const p of plShown) {
-      const grid = p.localSource ? localList : storeList;
+      const grid = storeList;
       const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l');
       // What a card and the top of its details both show under the name.
       const about = (box, desc) => {
@@ -2898,7 +2931,7 @@
   // each fence had. The tint comes before the title colour, which can follow it. 「桌面」 while
   // arranged like the desktop has no plate, title or view of its own and is left out; tool
   // fences take the looks only.
-  const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover'];
+  const LOOKS_PROPS = ['surface', 'opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover'];
   const LAYOUT_PROPS = ['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
   const applyTargets = (src, props) => (state.fences || []).filter(x => x.id !== src.id
     && !(x.kind === 'inbox' && x.desktopLayout && !x.tabbed) && !(props === LAYOUT_PROPS && x.tool));
@@ -4307,7 +4340,62 @@
       document.getElementById('rateCard').hidden = !m.storeEdition;
       renderWorkspaceSummary(m.fences.length, m.itemCount);
       document.getElementById('cfgPath').textContent = m.configPath;
-      bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
+      function bindIconTile() {
+    if (!state || !state.settings) return;
+    const defaults = { preset: 'darkGlass', surface: 'followTheme', syncSurface: true, panelSurface: 'followTheme', size: 56, alpha: 0.51, frost: 0.75, radius: 15, gap: 4, rim: 0.28, badge: 'darkGlass', badgeTop: false };
+    state.settings.iconTile = Object.assign({}, defaults, state.settings.iconTile || {});
+    const cfg = state.settings.iconTile;
+    const panelCard = document.getElementById('iconTilePanelSurfaceCard');
+    const syncPanelVis = () => { if (panelCard) panelCard.hidden = !!state.settings.iconTile.syncSurface; };
+    syncPanelVis();
+    const syncToggle = document.getElementById('iconTileSyncSurface');
+    if (syncToggle) {
+      const prevClick = syncToggle.onclick;
+      syncToggle.onclick = () => { if (prevClick) prevClick(); syncPanelVis(); };
+    }
+    const sendLive = () => {
+      if (window._iconTileRaf) return;
+      window._iconTileRaf = requestAnimationFrame(() => {
+        window._iconTileRaf = 0;
+        send({ type: 'patchSettings', settings: state.settings });
+      });
+    };
+    const wire = (id, valId, key, toSlider, fromSlider, fmt) => {
+      const inp = document.getElementById(id);
+      const val = document.getElementById(valId);
+      if (!inp || !val) return;
+      inp.value = String(toSlider(cfg[key]));
+      val.textContent = fmt(toSlider(cfg[key]));
+      inp.oninput = () => {
+        const n = Number(inp.value);
+        val.textContent = fmt(n);
+        state.settings.iconTile[key] = fromSlider(n);
+        sendLive();
+      };
+      inp.onchange = () => {
+        const n = Number(inp.value);
+        val.textContent = fmt(n);
+        state.settings.iconTile[key] = fromSlider(n);
+        send({ type: 'patchSettings', settings: state.settings });
+      };
+    };
+    wire('iconTileSize', 'iconTileSizeVal', 'size', v => Math.round(v), v => v, v => v + ' px');
+    wire('iconTileAlpha', 'iconTileAlphaVal', 'alpha', v => Math.round(v * 100), v => v / 100, v => v + '%');
+    wire('iconTileFrost', 'iconTileFrostVal', 'frost', v => Math.round(v * 100), v => v / 100, v => v + '%');
+    wire('iconTileRadius', 'iconTileRadiusVal', 'radius', v => Math.round(v), v => v, v => v + ' px');
+    wire('iconTileGap', 'iconTileGapVal', 'gap', v => Math.round(v * 2) / 2, v => v, v => v + ' px');
+    wire('iconTileRim', 'iconTileRimVal', 'rim', v => Math.round(v * 100), v => v / 100, v => v + '%');
+    const resetBtn = document.getElementById('iconTileReset');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        state.settings.iconTile = Object.assign({}, defaults);
+        bindAll();
+        bindIconTile();
+        commit('iconTile');
+      };
+    }
+  }
+  bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); bindIconTile(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
       update = m.update; renderUpdate();
       drawnSoon();
     } else if (m.type === 'localPluginPreview') {
@@ -4316,7 +4404,7 @@
       // Only the areas that wait for it change: the list is not drawn again (a setting may be
       // being typed).
       plPics.set(m.sha256, m.data ? 'data:image/png;base64,' + m.data : null);
-      document.querySelectorAll(`#pluginList .pl-pic[data-picture="${CSS.escape(m.sha256)}"]`).forEach(plPicture);
+      document.querySelectorAll(`#pluginsPart .pl-pic[data-picture="${CSS.escape(m.sha256)}"]`).forEach(plPicture);
     } else if (m.type === 'workspaceSummary') {
       if (!state) return;
       state.itemCount = m.itemCount;

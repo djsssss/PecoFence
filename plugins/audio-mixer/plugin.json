@@ -1,0 +1,26 @@
+{
+  "id": "audio-mixer",
+  "version": "3.10.0",
+  "api": 3,
+  "layer": "light",
+  "name": {
+    "zh-CN": "音频总控",
+    "en": "Audio Mixer"
+  },
+  "description": {
+    "zh-CN": "原生轻量渲染（零 WebView2）：置顶显示正在播放网页标签与应用真实图标、网站小图标与动态波形角标，支持静音保留、一键直达，下方独立系统主音量滑块（点击“系统声音”打开系统音量合成器），纯白底一体成卡。",
+    "en": "Native lightweight Direct2D audio mixer (zero WebView2): live playing tabs & apps on top with real app/site icons and animated waveform badge, mute-in-place, jump, and master volume slider below (click label to open Windows Volume Mixer)."
+  },
+  "author": "LINGCOOL",
+  "minPecoFence": "0.5.6",
+  "permissions": {
+    "local": {
+      "loopback": [
+        {
+          "port": 18766,
+          "app": "音频总控桥接服务"
+        }
+      ]
+    }
+  }
+}

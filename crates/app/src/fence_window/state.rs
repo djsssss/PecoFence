@@ -173,6 +173,10 @@ pub struct FenceViewState {
     pub fence_id: FenceId,
     pub title: String,
     pub rolled_up: bool,
+    /// 图标模式: the fence rests as one desktop-shortcut tile (a 2×2 preview of its first items,
+    /// its item count as a corner badge and its name below) and opens into its full fence when
+    /// clicked. While open it behaves like any fence.
+    pub(super) icon_mode: bool,
     pub is_inbox: bool,
     /// Expanded window height in physical pixels (restored when un-rolling).
     pub expanded_h_px: i32,
@@ -191,6 +195,11 @@ pub struct FenceViewState {
     pub(super) zoom_press: Option<pecofence_platform::window::PressWatch>,
     /// The zoom tween in flight.
     pub(super) zoom_anim: Option<crate::fence_window::zoom::ZoomAnim>,
+    /// 图标模式: while the fence is open, sees every mouse press so one outside puts it back
+    /// into its tile (`fence_window/icon_mode.rs`).
+    pub(super) tile_press: Option<pecofence_platform::window::PressWatch>,
+    /// 图标模式: mouse button is currently pressed on the resting tile (instant 0.96 press scale).
+    pub(super) tile_held: bool,
     pub label_lines: u8,
     pub items: Vec<ItemView>,
     /// Tabs shown in the title row (the host itself first). One entry = plain title.
@@ -586,6 +595,8 @@ pub struct FenceViewState {
     /// Rolled (or rolling) to the width its title row needs (`rollUp.compactRolled`):
     /// `expanded_w_px` keeps its width.
     pub(super) compact_collapsed: bool,
+    /// 图标模式: the window is collapsed to its square tile.
+    pub(super) tile_collapsed: bool,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,

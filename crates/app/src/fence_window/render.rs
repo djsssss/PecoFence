@@ -407,7 +407,83 @@ impl FenceViewState {
     }
 
     /// Adapt content to the clear plate instead of darkening the whole wallpaper.
+    /// The effective surface for a fence's panel: a per-fence `appearance.surface` override
+    /// takes priority; otherwise icon-mode fences follow `surface` / `panel_surface`.
+    fn effective_panel_surface(&self) -> pecofence_core::IconTileSurface {
+        if let Some(surface) = self.style.surface
+            && surface != pecofence_core::IconTileSurface::FollowTheme
+        {
+            return surface;
+        }
+        if !self.icon_mode {
+            return pecofence_core::IconTileSurface::FollowTheme;
+        }
+        let cfg = self.behavior.icon_tile.get().clamped();
+        if cfg.sync_surface {
+            cfg.surface
+        } else {
+            cfg.panel_surface
+        }
+    }
+
+    /// Applies the effective `surface` override (PureWhite, Light, Dark, Clear, or FollowTheme).
+    fn apply_icon_mode_surface(&self, base: Theme) -> Theme {
+        let cfg = self.behavior.icon_tile.get().clamped();
+        match self.effective_panel_surface() {
+            pecofence_core::IconTileSurface::FollowTheme => base,
+            pecofence_core::IconTileSurface::PureWhite => {
+                let mut t = Theme::light();
+                t.corner_radius = base.corner_radius.min(16.0);
+                t.title_height = base.title_height;
+                t.accent = base.accent;
+                t.liquid_glass = false;
+                t.glass_layer_fill = ColorF::new(1.0, 1.0, 1.0, 0.98);
+                t.layer_fill = ColorF::new(1.0, 1.0, 1.0, 0.98);
+                t.solid_fill = ColorF::new(1.0, 1.0, 1.0, 1.0);
+                t
+            }
+            pecofence_core::IconTileSurface::MistGray => {
+                let mut t = Theme::dark();
+                t.corner_radius = base.corner_radius.min(16.0);
+                t.title_height = base.title_height;
+                t.accent = base.accent;
+                t.liquid_glass = false;
+                // Opaque matte cool-mist gray (#383e48), zero transparency.
+                t.glass_layer_fill = ColorF::new(0.220, 0.243, 0.282, 0.99);
+                t.layer_fill = ColorF::new(0.220, 0.243, 0.282, 0.99);
+                t.solid_fill = ColorF::new(0.220, 0.243, 0.282, 1.0);
+                t.stroke = ColorF::new(1.0, 1.0, 1.0, 0.12);
+                t
+            }
+            pecofence_core::IconTileSurface::Light => {
+                let mut t = Theme::light();
+                t.corner_radius = base.corner_radius;
+                t.title_height = base.title_height;
+                t.accent = base.accent;
+                t.glass_layer_fill.a = cfg.alpha.clamp(0.18, 0.85);
+                t
+            }
+            pecofence_core::IconTileSurface::Dark => {
+                let mut t = Theme::dark();
+                t.corner_radius = base.corner_radius;
+                t.title_height = base.title_height;
+                t.accent = base.accent;
+                t.glass_layer_fill.a = cfg.alpha.clamp(0.18, 0.88);
+                t
+            }
+            pecofence_core::IconTileSurface::Clear => {
+                let mut t = base;
+                t.glass_layer_fill.a = (base.glass_layer_fill.a * 0.16).min(0.12);
+                t.text_halo = true;
+                t
+            }
+        }
+    }
+
     pub(super) fn material_foreground(&self) -> Theme {
+        if self.effective_panel_surface() != pecofence_core::IconTileSurface::FollowTheme {
+            return self.apply_icon_mode_surface(self.theme);
+        }
         if self.theme.liquid_glass && self.gpu_glass.borrow().failed() {
             return self.theme;
         }
@@ -1096,15 +1172,168 @@ impl FenceViewState {
     }
 
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
+    /// 图标模式: draws the resting tile: the square with a 2×2 preview of the first four items,
+    /// their count as a corner badge and the fence name under it.
+    pub(super) fn draw_icon_tile_panel(&mut self, now: Instant) -> Result<()> {
+        let scale = self.scale();
+        let chrome = self.chrome.clone();
+        let theme = self.theme;
+        let bitmaps = self.bitmaps.clone();
+        let icons = self.icons.clone();
+        let tile_px = (TILE_DIP * scale).round() as i32;
+        let label_px = (LABEL_DIP * scale).round() as i32;
+        let tile_w = (TILE_W_DIP * scale).round() as i32;
+        let window_h = tile_px + label_px;
+        // The first four items' pictures: ask the icon cache; missing ones show the placeholder
+        // and arrive on a later redraw (`icons_pending`).
+        let icon_px = (PREVIEW_ICON_DIP * scale).round() as u32;
+        let mut previews: Vec<(String, Option<Rc<Image>>)> = Vec::new();
+        let mut pending = false;
+        let count = self.items.len().min(4);
+        {
+            let mut cache = self.icons.borrow_mut();
+            for i in 0..count {
+                let item = &self.items[i];
+                let icon_only = item.icon_only || item.is_folder;
+                let key = cache.draw_key(&item.icon_key, icon_px);
+                match cache.get(&item.icon_key, &item.path, icon_px, self.dpi, icon_only) {
+                    Lookup::Ready(Some(img)) => previews.push((key, Some(img))),
+                    Lookup::Ready(None) => previews.push((key, None)),
+                    Lookup::Pending => {
+                        pending = true;
+                        previews.push((key, None));
+                    }
+                }
+            }
+        }
+        self.icons_pending = pending;
+        let total = self.items.len();
+        let caption = self.title.clone();
+        // Keep the tile's hover state in sync with `title_hover` so stale fades never snap.
+        let hover = if self.title_hover { 1.0 } else { 0.0 };
+        self.chrome_fades.snap(ChromeKey::Hover, hover, now);
+        let pressed = (self.pressed.is_some() && self.press_inside) || self.tile_held;
+        let focused = self.focus_visible && self.title_focus();
+        drop(icons);
+        let tile_cfg = self.behavior.icon_tile.get().clamped();
+        let look = pecofence_render::fence_chrome::IconTileLook {
+            preset: match tile_cfg.preset {
+                pecofence_core::IconTilePreset::DarkGlass => {
+                    pecofence_render::fence_chrome::IconTilePresetKind::DarkGlass
+                }
+                pecofence_core::IconTilePreset::LightGlass => {
+                    pecofence_render::fence_chrome::IconTilePresetKind::LightGlass
+                }
+                pecofence_core::IconTilePreset::Minimal => {
+                    pecofence_render::fence_chrome::IconTilePresetKind::Minimal
+                }
+            },
+            surface: match tile_cfg.surface {
+                pecofence_core::IconTileSurface::FollowTheme => {
+                    pecofence_render::fence_chrome::IconTileSurfaceKind::FollowTheme
+                }
+                pecofence_core::IconTileSurface::Dark => {
+                    pecofence_render::fence_chrome::IconTileSurfaceKind::Dark
+                }
+                pecofence_core::IconTileSurface::Light => {
+                    pecofence_render::fence_chrome::IconTileSurfaceKind::Light
+                }
+                pecofence_core::IconTileSurface::PureWhite => {
+                    pecofence_render::fence_chrome::IconTileSurfaceKind::PureWhite
+                }
+                pecofence_core::IconTileSurface::MistGray => {
+                    pecofence_render::fence_chrome::IconTileSurfaceKind::MistGray
+                }
+                pecofence_core::IconTileSurface::Clear => {
+                    pecofence_render::fence_chrome::IconTileSurfaceKind::Clear
+                }
+            },
+            alpha: tile_cfg.alpha,
+            frost: tile_cfg.frost,
+            radius: tile_cfg.radius,
+            gap: tile_cfg.gap,
+            rim: tile_cfg.rim,
+            badge: match tile_cfg.badge {
+                pecofence_core::IconTileBadge::DarkGlass => {
+                    pecofence_render::fence_chrome::IconTileBadgeKind::DarkGlass
+                }
+                pecofence_core::IconTileBadge::LightGlass => {
+                    pecofence_render::fence_chrome::IconTileBadgeKind::LightGlass
+                }
+                pecofence_core::IconTileBadge::HoverOnly => {
+                    pecofence_render::fence_chrome::IconTileBadgeKind::HoverOnly
+                }
+            },
+            badge_top: tile_cfg.badge_top,
+        };
+        let (crop_w, crop_h) = self.backdrop_rect.map_or((0.0, 0.0), |(_, _, w, h)| {
+            (w as f32 / scale, h as f32 / scale)
+        });
+        let crop = self.backdrop_crop.as_ref().map(|img| BackdropCrop {
+            image: img,
+            key: &self.backdrop_key,
+            width: crop_w,
+            height: crop_h,
+        });
+        let backdrop = match (self.backdrop_mode(), crop) {
+            (BackdropMode::Acrylic, Some(crop)) => Backdrop::Glass(crop, scale),
+            _ => Backdrop::Solid,
+        };
+        let tile_side = tile_cfg.size;
+        let ok = self.chrome_panel.draw(self.dpi, |session, wd, hd| {
+            let tile = Rect::from_xywh((wd - tile_side) * 0.5, TILE_TOP_PAD_DIP, tile_side, tile_side);
+            let refs: Vec<(&str, Option<&pecofence_render::Image>)> = previews
+                .iter()
+                .map(|(k, img)| (k.as_str(), img.as_deref()))
+                .collect();
+            chrome.draw_icon_tile(
+                session,
+                &mut bitmaps.borrow_mut(),
+                &theme,
+                scale,
+                wd,
+                hd,
+                tile,
+                backdrop,
+                look,
+                &refs,
+                total,
+                &caption,
+                hover,
+                pressed,
+                focused,
+            )
+        })?;
+        self.note_draw_result(ok);
+        let inset = 0;
+        self.sync_plate_shape(inset, 1.0);
+        self.shadow.hide();
+        tracing::trace!(
+            fence = %self.fence_id,
+            tile_w,
+            window_h,
+            count,
+            "icon tile drawn"
+        );
+        Ok(())
+    }
+
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
         self.live_drawn = self.live_frame().map(|f| f.serial);
         self.sync_idle_fade(Instant::now());
         let now = Instant::now();
+        if self.as_tile() {
+            return self.draw_icon_tile_panel(now);
+        }
         // The tab rects first: they bring the strip's scroll up to this size (the active tab in
         // view), and the strip's clip in `title_state` reads that scroll. In the other order a
         // narrowed fence kept the last frame's scroll and a fade at its right end.
         let rects = self.tab_rects();
-        let state = self.title_state(now);
+        let mut state = self.title_state(now);
+        let panel_surface = self.effective_panel_surface();
+        if panel_surface == pecofence_core::IconTileSurface::Clear {
+            state.plate_clear = state.plate_clear.max(0.88);
+        }
         // DIP size the crop covers (larger than the surface mid size animation).
         let (crop_w, crop_h) = self.backdrop_rect.map_or((0.0, 0.0), |(_, _, w, h)| {
             (w as f32 / self.scale(), h as f32 / self.scale())
@@ -1118,23 +1347,30 @@ impl FenceViewState {
         let wallpaper = self.backdrops.for_mode(self.backdrop_mode()).clone();
         // (A copy of the set's handle: the frame's sample is read while the chrome is drawn.)
         let live_frames = self.live_frames.clone();
-        let backdrop = match (self.backdrop_mode(), crop) {
-            (BackdropMode::Acrylic, _) if self.theme.liquid_glass && !wallpaper.is_empty() => {
-                let (x, y, w, h) = self.backdrop_rect.unwrap_or_else(|| {
-                    let r = window::window_rect(self.hwnd);
-                    (r.left, r.top, r.right - r.left, r.bottom - r.top)
-                });
-                let scale = self.scale();
-                Backdrop::GpuGlass {
-                    material: &self.gpu_glass,
-                    wallpaper: &wallpaper,
-                    rect: [x, y, w, h],
-                    scale,
-                    live: live_frames.under((x, y, w, h)).map(|f| f.glass(scale)),
+        let backdrop = if matches!(
+            panel_surface,
+            pecofence_core::IconTileSurface::PureWhite | pecofence_core::IconTileSurface::MistGray
+        ) {
+            Backdrop::Solid
+        } else {
+            match (self.backdrop_mode(), crop) {
+                (BackdropMode::Acrylic, _) if self.theme.liquid_glass && !wallpaper.is_empty() => {
+                    let (x, y, w, h) = self.backdrop_rect.unwrap_or_else(|| {
+                        let r = window::window_rect(self.hwnd);
+                        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+                    });
+                    let scale = self.scale();
+                    Backdrop::GpuGlass {
+                        material: &self.gpu_glass,
+                        wallpaper: &wallpaper,
+                        rect: [x, y, w, h],
+                        scale,
+                        live: live_frames.under((x, y, w, h)).map(|f| f.glass(scale)),
+                    }
                 }
+                (BackdropMode::Acrylic, Some(crop)) => Backdrop::Glass(crop, self.scale()),
+                _ => Backdrop::Solid,
             }
-            (BackdropMode::Acrylic, Some(crop)) => Backdrop::Glass(crop, self.scale()),
-            _ => Backdrop::Solid,
         };
         let bitmaps = self.bitmaps.clone();
         // A clock or a plugin fence is never a tab (tool fences take no part in tabs): its one
@@ -1434,6 +1670,17 @@ impl FenceViewState {
         Ok(())
     }
 
+    fn panel_corner_radius(&self) -> f32 {
+        if matches!(
+            self.effective_panel_surface(),
+            pecofence_core::IconTileSurface::PureWhite | pecofence_core::IconTileSurface::MistGray
+        ) {
+            self.theme.corner_radius.min(16.0)
+        } else {
+            self.theme.corner_radius
+        }
+    }
+
     /// The clip must follow every height-animation frame even while content stays frozen. It
     /// starts at the plate top: a title row folded away by title on hover is cut off too.
     pub(super) fn update_shape_clip(&self, w: i32, h: i32) -> Result<()> {
@@ -1445,7 +1692,7 @@ impl FenceViewState {
             (inset - up) as f32,
             w as f32,
             (h - inset + up) as f32,
-            self.theme.corner_radius * self.scale(),
+            self.panel_corner_radius() * self.scale(),
         )?;
         Ok(())
     }
@@ -1455,7 +1702,7 @@ impl FenceViewState {
     /// keeps its round corners: its lens and bezel are one rounded shape.
     pub(super) fn square_top_px(&self) -> i32 {
         if self.edge_top && self.plate_inset_px == 0 && !self.theme.liquid_glass {
-            (self.theme.corner_radius * self.scale()).ceil() as i32
+            (self.panel_corner_radius() * self.scale()).ceil() as i32
         } else {
             0
         }
@@ -2306,7 +2553,7 @@ impl FenceViewState {
         let arrow_pressed = [held(ScrollHit::ArrowUp), held(ScrollHit::ArrowDown)];
         let (above, radius) = (
             self.content_y as f32 / self.scale(),
-            self.theme.corner_radius,
+            self.panel_corner_radius(),
         );
         let bar = move |band: ScriptBand| {
             let max = (band.content - band.height).max(0.0);
@@ -2402,6 +2649,12 @@ impl FenceViewState {
         ) -> Option<&pecofence_plugin_host::view::Hover> {
             hover.as_ref().filter(|_| on)
         }
+        static EQ_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let eq_t = EQ_EPOCH.get_or_init(|| now).elapsed().as_secs_f32();
+        let eq_live = script
+            .rows
+            .iter()
+            .any(|r| r.cells.iter().any(|c| c.eq.as_deref() == Some("playing")));
         let cells: Vec<Vec<ScriptCellDraw<'_>>> = script
             .rows
             .iter()
@@ -2433,6 +2686,8 @@ impl FenceViewState {
                         under: c.under,
                         blur: c.blur,
                         image: picture(&self.script_images, key, c.image_height),
+                        eq: c.eq.as_deref(),
+                        eq_t,
                     })
                     .collect()
             })
@@ -2551,7 +2806,7 @@ impl FenceViewState {
             })?;
         self.note_draw_result(ok);
         // The frame clock goes on until the plates have faded.
-        self.content_busy = self.script_fades.busy(now);
+        self.content_busy = self.script_fades.busy(now) || eq_live;
         if self.content_busy {
             self.frames.request();
         }
@@ -2563,10 +2818,19 @@ impl FenceViewState {
             .into_iter()
             .map(|(row, cell, r)| (row, cell, [r.left, r.top, r.right, r.bottom]))
             .collect();
+        let prev_script_content_h = self.script_scroll.content_h;
         self.script_scroll.band_top = drawn.band.top;
         self.script_scroll.band_h = drawn.band.height;
         self.script_scroll.content_h = drawn.band.content;
         self.script_scroll.row_step = drawn.row_step;
+        if self.auto_height
+            && !self.rolled_up
+            && self.roll_anim.is_none()
+            && self.script_scroll.content_h > 0.0
+            && (self.script_scroll.content_h - prev_script_content_h).abs() > 0.5
+        {
+            self.queue.push(Command::RolledWidthStale(self.active));
+        }
         // The wheel and a thumb let go rest on a line's top, as in a note.
         self.tool_line_tops = drawn.tops;
         Ok(Some((drawn.band, drawn.follow)))

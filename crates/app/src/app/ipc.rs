@@ -1880,6 +1880,10 @@ impl App {
                 .and_then(Value::as_str)
                 .map(|t| with_hash(t.to_string())),
             tint_title_only: flag("tintTitleOnly"),
+            surface: opts
+                .get("surface")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             tab_color: opts
                 .get("tabColor")
                 .and_then(Value::as_str)

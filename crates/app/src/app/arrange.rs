@@ -182,6 +182,57 @@ impl App {
         self.schedule_save();
     }
 
+    /// Next free slot on the uniform desktop icon-mode tile grid on `work`, avoiding both
+    /// existing visible fences (resting rects) and `reserved` tile rects. Returns
+    /// `(left, top, tile_w, tile_h)` in device px.
+    pub(super) fn next_free_tile_origin(
+        &self,
+        work: &WorkArea,
+        reserved: &[RECT],
+    ) -> (i32, i32, i32, i32) {
+        let scale = work.scale();
+        let side = self.ctx.behavior.icon_tile.get().clamped().size;
+        let tw = ((side + 28.0).max(80.0) * scale).round() as i32;
+        let th = ((4.0 + side + 5.0 + 19.0) * scale).round() as i32;
+        let gap = crate::fence_window::snap_gap_px(
+            settings::snap_gap_dip(&self.state.config.settings.snapping),
+            scale,
+        )
+        .max(4);
+        let step_x = tw + gap;
+        let step_y = th + gap;
+        let ox = work.left + gap;
+        let oy = work.top + gap;
+        let max_col = ((work.right - gap - ox - tw).max(0) / step_x.max(1)).max(0);
+        let max_row = ((work.bottom - gap - oy - th).max(0) / step_y.max(1)).max(0);
+        let mut occupied: Vec<RECT> = self
+            .fences
+            .values()
+            .filter(|w| {
+                pecofence_platform::desktop::is_visible(w.hwnd())
+                    && !crate::anchor::is_desktop_fence(w.hwnd())
+            })
+            .map(|w| self.ctx.behavior.resting_rect(w.hwnd(), w.resting_rect()))
+            .collect();
+        occupied.extend_from_slice(reserved);
+        for col in 0..=max_col {
+            for row in 0..=max_row {
+                let c = RECT {
+                    left: ox + col * step_x,
+                    top: oy + row * step_y,
+                    right: ox + col * step_x + tw,
+                    bottom: oy + row * step_y + th,
+                };
+                if !occupied.iter().any(|o| {
+                    c.left < o.right && c.right > o.left && c.top < o.bottom && c.bottom > o.top
+                }) {
+                    return (c.left, c.top, tw, th);
+                }
+            }
+        }
+        (ox, oy, tw, th)
+    }
+
     /// A fence the user dropped onto another one moves the shortest way to a free spot on its
     /// monitor (the snapping gap kept); with no free spot it stays where it was dropped. One
     /// dropped partly off the screen (a torn-off tab follows the pointer to the screen edge)
@@ -196,6 +247,74 @@ impl App {
         };
         // 像桌面一样排列 places itself around the others.
         if w.is_desktop_arranged() {
+            return;
+        }
+        // 图标模式: snap the resting tile onto a uniform desktop grid (clamped to the work
+        // area) instead of rejecting it sideways against other fences' expanded footprints.
+        if w.is_icon_mode() && w.is_rolled() {
+            let r = w.resting_rect();
+            let (tw, th) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+            let gap = self.gap_px(w.hwnd()).max(4);
+            let Some(wa) = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2) else {
+                return;
+            };
+            let step_x = tw + gap;
+            let step_y = th + gap;
+            let ox = wa.left + gap;
+            let oy = wa.top + gap;
+            let max_col = ((wa.right - gap - ox - tw).max(0) / step_x.max(1)).max(0);
+            let max_row = ((wa.bottom - gap - oy - th).max(0) / step_y.max(1)).max(0);
+            let want_col = (((r.left - ox) as f32 / step_x.max(1) as f32).round() as i32)
+                .clamp(0, max_col);
+            let want_row = (((r.top - oy) as f32 / step_y.max(1) as f32).round() as i32)
+                .clamp(0, max_row);
+            let others = self.resting_fence_rects(id);
+            let cell_rect = |col: i32, row: i32| RECT {
+                left: ox + col * step_x,
+                top: oy + row * step_y,
+                right: ox + col * step_x + tw,
+                bottom: oy + row * step_y + th,
+            };
+            let cell_free = |col: i32, row: i32| {
+                let c = cell_rect(col, row);
+                !others.iter().any(|o| {
+                    c.left < o.right && c.right > o.left && c.top < o.bottom && c.bottom > o.top
+                })
+            };
+            let mut chosen = (want_col, want_row);
+            if !cell_free(want_col, want_row) {
+                // Prefer straight down in the same column before searching sideways.
+                let mut found = None;
+                for row in (want_row + 1)..=max_row {
+                    if cell_free(want_col, row) {
+                        found = Some((want_col, row));
+                        break;
+                    }
+                }
+                if found.is_none() {
+                    let mut best: Option<(i32, i32, i32)> = None;
+                    for col in 0..=max_col {
+                        for row in 0..=max_row {
+                            if cell_free(col, row) {
+                                let d = (col - want_col).abs() * 10 + (row - want_row).abs();
+                                if best.is_none_or(|(_, _, bd)| d < bd) {
+                                    best = Some((col, row, d));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((c, ro, _)) = best {
+                        found = Some((c, ro));
+                    }
+                }
+                if let Some(pos) = found {
+                    chosen = pos;
+                }
+            }
+            let spot = cell_rect(chosen.0, chosen.1);
+            if spot.left != r.left || spot.top != r.top {
+                self.relocate(id, r, spot, true);
+            }
             return;
         }
         let r = w.resting_rect();

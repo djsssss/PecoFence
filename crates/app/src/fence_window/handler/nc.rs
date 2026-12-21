@@ -136,6 +136,10 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     if v.bare() {
         return msg::HTCLIENT;
     }
+    // 图标模式: the resting tile is one button: a click opens the fence, a drag moves it.
+    if v.icon_mode && v.rolled_up {
+        return msg::HTCAPTION;
+    }
     let rolled = v.rolled_up;
     // Tab headers and the title bar's buttons take clicks (switch / drag out,
     // up, roll); the rest of the title row moves the window, and so does the
@@ -250,7 +254,9 @@ pub(super) fn on_ncmousemove(
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
-            && (v.tabs_on_rail() || msg::hi_i16(lparam) - top < v.row_h_px());
+            && ((v.icon_mode && v.rolled_up)
+                || v.tabs_on_rail()
+                || msg::hi_i16(lparam) - top < v.row_h_px());
         let (item, title) = v.set_hover(None, is_title);
         if title {
             let _ = v.redraw_chrome_only();
@@ -353,6 +359,10 @@ pub(super) fn on_ncmouseleave(
     if let Some(v) = guard.as_mut() {
         if !captured {
             v.click_pending = None;
+            if v.tile_held {
+                v.tile_held = false;
+                let _ = v.redraw_chrome_only();
+            }
         }
         if !inside {
             v.set_mouse_inside(false);
@@ -423,6 +433,12 @@ pub(super) fn on_nclbuttondown(
     if wparam as isize == msg::HTCAPTION {
         let start = (msg::lo_i16(lparam), msg::hi_i16(lparam));
         let rect = window::window_rect(hwnd);
+        // 图标模式: a click on the tile opens it (a drag still moves the tile).
+        let click_expand = {
+            let guard = view.borrow();
+            let icon_tile = guard.as_ref().is_some_and(|v| v.icon_mode && v.rolled_up);
+            behavior.click_to_expand.get() || icon_tile
+        };
         let custom = {
             let mut guard = view.borrow_mut();
             if let Some(v) = guard.as_mut() {
@@ -432,12 +448,16 @@ pub(super) fn on_nclbuttondown(
                     // WM_SYSCOMMAND, which pulses the lock glyph). Without it, a move past the
                     // drag threshold with the button held pulses the glyph (`note_lock_drag`).
                     v.lock_refused = false;
-                    v.lock_press = (!behavior.click_to_expand.get()).then_some(LockPress {
+                    v.lock_press = (!click_expand).then_some(LockPress {
                         at: start,
                         leave_only: false,
                     });
-                    if behavior.click_to_expand.get() {
+                    if click_expand {
                         v.click_pending = Some(start);
+                        if v.icon_mode && v.rolled_up {
+                            v.tile_held = true;
+                            let _ = v.redraw_chrome_only();
+                        }
                         drop(guard);
                         window::set_capture(hwnd);
                     }
@@ -459,7 +479,7 @@ pub(super) fn on_nclbuttondown(
                         // rolls an open one up again.
                         origin: WindowDragOrigin::Caption {
                             rect,
-                            click_expand: behavior.click_to_expand.get(),
+                            click_expand,
                         },
                         group: group_members(behavior, hwnd),
                         press: start,
@@ -486,13 +506,22 @@ pub(super) fn on_nclbuttondown(
     // A title or edge press takes the keyboard like a content click (and the Glass drag above):
     // Ctrl+Z after a move or resize, Delete and F2 reach this fence, not the window in front.
     focus_session(view, hwnd);
-    if wparam as isize == msg::HTCAPTION && behavior.click_to_expand.get() {
+    let icon_tile_press = {
+        let guard = view.borrow();
+        guard.as_ref().is_some_and(|v| v.icon_mode && v.rolled_up)
+    };
+    let click_expand_caption = behavior.click_to_expand.get() || icon_tile_press;
+    if wparam as isize == msg::HTCAPTION && click_expand_caption {
         // Swallow the press: a release without a drag expands a rolled fence and rolls an open
         // one up again; a drag hands over to SC_MOVE. The mouse is captured, so a first move
         // that already leaves the title row still arrives (WM_MOUSEMOVE, WM_LBUTTONUP).
         let mut guard = view.borrow_mut();
         if let Some(v) = guard.as_mut() {
             v.click_pending = Some((msg::lo_i16(lparam), msg::hi_i16(lparam)));
+            if icon_tile_press {
+                v.tile_held = true;
+                let _ = v.redraw_chrome_only();
+            }
             drop(guard);
             window::set_capture(hwnd);
             return Some(0);
@@ -517,6 +546,10 @@ pub(super) fn drag_click_pending(h: &HandlerCtx, hwnd: HWND, pt: (i32, i32)) -> 
         if !window::key_down(msg::VK_LBUTTON) {
             // The release went elsewhere: no click, no drag.
             v.click_pending = None;
+            if v.tile_held {
+                v.tile_held = false;
+                let _ = v.redraw_chrome_only();
+            }
             drop(guard);
             window::release_capture();
             return true;
@@ -526,6 +559,10 @@ pub(super) fn drag_click_pending(h: &HandlerCtx, hwnd: HWND, pt: (i32, i32)) -> 
             return true;
         }
         v.click_pending = None;
+        if v.tile_held {
+            v.tile_held = false;
+            let _ = v.redraw_chrome_only();
+        }
         (px, py)
     };
     tracing::info!(
@@ -550,6 +587,7 @@ pub(super) fn drag_click_pending(h: &HandlerCtx, hwnd: HWND, pt: (i32, i32)) -> 
 pub(super) fn release_click_pending(h: &HandlerCtx, hwnd: HWND) -> bool {
     let pending = h.view.borrow_mut().as_mut().is_some_and(|v| {
         let e = v.click_pending.take().is_some();
+        v.tile_held = false;
         if e {
             // The next press may arrive as WM_NCLBUTTONDBLCLK; it must not toggle the fence
             // again (this click already did).
@@ -1313,15 +1351,15 @@ pub(super) fn on_moving(
             (SNAP_DIST_DIP as f32 * scale) as i32,
         );
     }
-    let (radius, hang) = view
+    let (radius, hang, is_tile) = view
         .try_borrow()
         .ok()
         .and_then(|g| {
             g.as_ref()
-                .map(|v| (v.theme.corner_radius, v.open_hang_px(rect)))
+                .map(|v| (v.theme.corner_radius, v.open_hang_px(rect), v.as_tile()))
         })
-        .unwrap_or((8.0, (0, 0)));
-    update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius);
+        .unwrap_or((8.0, (0, 0), false));
+    update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius, is_tile);
     // Over another fence's title the drop makes this fence a tab there, where a few pixels
     // lower it lands beside it: both showed the same white outline. Now the dragged fence
     // shows through while the drop would merge.

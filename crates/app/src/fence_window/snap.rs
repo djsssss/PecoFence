@@ -80,11 +80,17 @@ pub(super) fn update_drag_feedback(
     merge: Option<HWND>,
     guides: &[GuideLine],
     radius_dip: f32,
+    is_tile: bool,
 ) {
     let dpi = monitors::dpi_for_window(hwnd).max(96);
     let gap = snap_gap_px(behavior.snap_gap_dip.get(), dpi as f32 / 96.0);
     let (covering, outline) = match merge {
         Some(target) => (true, Some(window::window_rect(target))),
+        None if is_tile => {
+            // Resting icon-mode tiles snap cleanly to a uniform desktop grid on release rather
+            // than showing the sideways-ejected fence clearance box.
+            (false, None)
+        }
         None => {
             let others = other_fence_rects(hwnd);
             let covers = others

@@ -366,6 +366,15 @@ fn download(
 /// are not downloaded (each would wait as long): they come from `dir` or not at all. Nothing is
 /// handed over once `window`, the settings window, is gone. First, the files in `dir` that are
 /// not in `keep` (pictures the index no longer names) are deleted.
+fn local_picture(dir: &Path) -> Option<(String, Vec<u8>)> {
+    let bytes = local_plugin::read_asset(dir, "screenshot.png").ok()?;
+    let max = list::FILES.iter().find(|f| f.0 == "screenshot.png")?.1 as usize;
+    if bytes.len() > max || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some((pecofence_platform::http::sha256_hex(&bytes), bytes))
+}
+
 fn pictures_job(
     wanted: Vec<(String, list::FileEntry, Vec<String>)>,
     dir: &Path,
@@ -1070,6 +1079,7 @@ impl App {
                         self.drop_plain_secrets();
                         self.sync_plugin_keys();
                         for fence in self.plugin_fences(&id) {
+                            self.start_script(fence);
                             self.push_tool_view(self.state.host_of(fence));
                         }
                     }
@@ -1088,12 +1098,38 @@ impl App {
     /// The page's `pluginPictures` (小工具 is shown and lists plugins whose pictures it lacks):
     /// the pictures of the plugins `ids`, in that order, each as a `pluginPicture` message.
     pub(super) fn send_plugin_pictures(&mut self, v: &serde_json::Value) {
-        let (Some(index), Some(host)) = (&self.plugins.index, &self.settings) else {
+        let Some(host) = &self.settings else {
+            return;
+        };
+        let ids = v["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let local_wanted: Vec<(String, PathBuf)> = ids
+            .iter()
+            .filter_map(|id| id.as_str())
+            .filter_map(|id| {
+                let mine = self.plugin(id)?;
+                mine.local_source.then(|| (id.to_string(), mine.dir.clone()))
+            })
+            .collect();
+        if !local_wanted.is_empty() {
+            let window = host.hwnd().0 as isize;
+            self.run_plugin_job(move |done| {
+                use pecofence_core::page_csp::base64;
+                for (id, dir) in local_wanted {
+                    if !pecofence_platform::desktop::is_window(HWND(window as *mut core::ffi::c_void)) {
+                        return;
+                    }
+                    if let Some((sha, bytes)) = local_picture(&dir) {
+                        done(Done::Picture(id, sha, Some(base64(&bytes))));
+                    }
+                }
+            });
+        }
+        let Some(index) = &self.plugins.index else {
             return;
         };
         let (test, lang) = (test_url(self.instance.is_some()), i18n::language().tag());
-        let ids = v["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
         let wanted: Vec<_> = (ids.iter().filter_map(|id| id.as_str()))
+            .filter(|id| !self.plugin(id).is_some_and(|p| p.local_source))
             .filter_map(|id| {
                 let file = index.offer(id)?.picture(lang)?.clone();
                 let urls = match &test {
@@ -1588,6 +1624,24 @@ impl App {
         i18n::format(message, &[self.plugin_name(id), notes.to_string()])
     }
 
+    /// Removes every desktop fence of plugin `id` in the active layout while keeping the plugin
+    /// installed/registered so its card switches back to `添加到桌面`.
+    fn remove_plugin_fences(&mut self, id: &str) {
+        let fences = self.plugin_fences(id);
+        tracing::info!(
+            id,
+            fences = fences.len(),
+            "plugins: remove fences (keep installed)"
+        );
+        for fence in fences {
+            self.close_plugin_input(fence);
+            self.stop_script(fence);
+            self.delete_fence(fence);
+        }
+        self.state.mark_dirty();
+        self.schedule_save();
+    }
+
     /// Uninstalls plugin `id`; `confirmed`: the page's dialog asked already, else a box asks.
     fn uninstall_plugin(&mut self, id: &str, confirmed: bool) {
         let owner = self
@@ -2039,6 +2093,9 @@ impl App {
                 self.count_plugin("plugin_fence", id, "page");
                 self.add_plugin_fence(id)
             }
+            ("pluginRemoveFences", Some(id)) if self.plugin(id).is_some() => {
+                self.remove_plugin_fences(id)
+            }
             ("pluginUninstall", Some(id)) => {
                 // A dialog may outlive a relink, removal, or import of the configuration.
                 let current = self.state.config.plugins.local.get(id);
@@ -2130,11 +2187,18 @@ impl App {
                 let local = mine.is_some_and(|p| p.local_source);
                 let notes = mine.map(|_| self.plugin_notes(id));
                 let mut row = manifest_details(m);
+                let picture = if local {
+                    mine.and_then(|p| local_picture(&p.dir)).map(|(sha, _)| sha)
+                } else {
+                    index
+                        .and_then(|i| i.offer(id)?.picture(lang))
+                        .map(|f| f.sha256.clone())
+                };
                 let extra = serde_json::json!({
                     "authorBefore": before, "installed": mine.is_some(), "localSource": local,
                     "localPath": self.state.config.plugins.local.get(id).map(|r| &r.path),
                     "state": state, "reason": reason, "page": !local && index.is_some(),
-                    "picture": index.filter(|_| !local).and_then(|i| i.offer(id)?.picture(lang)).map(|f| &f.sha256),
+                    "picture": picture,
                     "notes": notes, "removalPrompt": notes.map(|n| self.plugin_removal_prompt(id, local, n)),
                     "settings": settings, "fences": fences, "shown": list::shown_key(m),
                 });

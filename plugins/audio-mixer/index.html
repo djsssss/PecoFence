@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>音频总控</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="dark">
+  <div class="shell">
+    <header class="topbar">
+      <div class="status-group">
+        <span id="statusDot" class="status-dot idle"></span>
+        <span id="statusText" class="status-text">连接中…</span>
+        <span id="scanMeta" class="scan-meta"></span>
+      </div>
+      <div class="top-actions">
+        <button id="refreshBtn" class="icon-btn" title="立即重新扫描正在播放的音频" aria-label="刷新">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5"/>
+            <path d="M13.2 2.8v2.6h-2.6"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <section class="master-card" id="masterWrap">
+      <div class="vol-row" id="masterRow">
+        <button id="masterMuteBtn" class="mute-btn" title="静音系统声音" aria-label="静音"></button>
+        <div id="masterLabel" class="app-label bold clickable" title="点击打开 Windows 音量合成器">
+          <span id="masterDot" class="app-dot"></span>
+          <span class="app-name">系统声音</span>
+        </div>
+        <div class="slider-wrap">
+          <input id="masterSlider" type="range" min="0" max="100" step="1" value="0" class="vol-slider" title="拖动调节系统声音">
+        </div>
+        <span id="masterPct" class="vol-pct">0</span>
+      </div>
+      <div id="masterOffline" class="empty-row" hidden>正在等待本机音频桥接服务 (127.0.0.1:18766)…</div>
+    </section>
+
+    <main id="scrollArea" class="scroll-area">
+      <div class="section">
+        <div class="section-head">
+          <span class="section-title">正在播放</span>
+          <span id="liveCountBadge" class="section-badge">0 播放中</span>
+        </div>
+        <div id="liveList" class="list"></div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <button id="openMixerBtn" class="foot-btn">系统音量合成器</button>
+    </footer>
+
+    <div id="toast" class="toast" aria-live="polite"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

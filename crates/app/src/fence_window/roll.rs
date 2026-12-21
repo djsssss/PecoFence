@@ -365,7 +365,7 @@ impl FenceViewState {
     }
 
     pub(super) fn update_shadow(&mut self) {
-        if pecofence_core::brand::var_os("PECOFENCE_NO_SHADOW").is_some() {
+        if pecofence_core::brand::var_os("PECOFENCE_NO_SHADOW").is_some() || self.as_tile() {
             self.shadow.hide();
             return;
         }
@@ -405,6 +405,10 @@ impl FenceViewState {
     }
 
     pub(super) fn update_shadow_now(&mut self) {
+        if self.as_tile() {
+            self.shadow.hide();
+            return;
+        }
         // Only a timer that waits is ended: this runs at every frame of a roll.
         if self.shadow_timer {
             window::kill_timer(self.hwnd, TIMER_SHADOW);
@@ -585,7 +589,7 @@ impl FenceViewState {
     /// How far the fence reaches beyond its window rect `rest` once it opens, to the right and
     /// below (see `FenceWindow::open_hang_px`).
     pub(super) fn open_hang_px(&self, rest: &RECT) -> (i32, i32) {
-        if !(self.roll_target() || self.peeking) {
+        if self.as_tile() || !(self.roll_target() || self.peeking) {
             return (0, 0);
         }
         let right = if self.narrowed() {
@@ -1185,6 +1189,7 @@ impl FenceViewState {
 
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {
         self.hide_tip();
+        self.tile_held = false;
         if rolled {
             self.arrow_click_at = None;
         }
@@ -1227,7 +1232,8 @@ impl FenceViewState {
         // A fence with a left tab column collapses to the column (its title bar) rather than
         // to a title row, and with `rollUp.compactRolled` the title row is only as wide as it
         // needs: the width moves with the height. Opening goes back to the width it keeps.
-        let to_w = (self.tabs_on_rail() || self.compacts() || self.narrowed()).then(|| {
+        let to_w = (self.tabs_on_rail() || self.compacts() || self.narrowed() || self.icon_mode)
+            .then(|| {
             if rolled {
                 self.rolled_w_px()
             } else {
@@ -1236,6 +1242,7 @@ impl FenceViewState {
         });
         self.column_collapsed = rolled && self.tabs_on_rail();
         self.compact_collapsed = rolled && self.compacts();
+        self.tile_collapsed = rolled && self.icon_mode;
         self.capped_h_px = None;
         let to_h = if rolled {
             self.rolled_h_px()
@@ -1292,17 +1299,27 @@ impl FenceViewState {
             "roll starts"
         );
         if rolled {
-            // WinUI Expander: the content cross-fades out (83 ms linear) while the height
-            // collapses; the surface stays at its expanded size and the shrinking HWND
-            // conceals it, so nothing is re-rasterised.
+            // WinUI Expander: the content cross-fades out while the height collapses; the surface
+            // stays at its expanded size and the shrinking HWND conceals it, so nothing is
+            // re-rasterised.
+            let fade_dur = if self.icon_mode {
+                TILE_CLOSE_FADE_DUR
+            } else {
+                motion::FASTER
+            };
             let _ = self.motion.fade_to(
                 &self.content_panel.visual,
                 0.0,
-                motion::FASTER,
+                fade_dur,
                 Curve::Linear,
             );
+            self.tile_press = None;
         } else {
             self.rolled_up = false;
+            // 图标模式: an opened tile closes again on a press anywhere outside it.
+            if self.icon_mode && self.tile_press.is_none() {
+                self.tile_press = window::PressWatch::start(self.hwnd, WM_APP_TILE_PRESS);
+            }
             if self.script.is_some() {
                 self.queue.push(Command::ToolShownChanged);
             }
@@ -1321,26 +1338,44 @@ impl FenceViewState {
             self.layout_web();
             self.web_shown(true);
             if !mid_roll {
-                self.content_panel.visual.set_opacity(0.0);
+                let start_opacity = if self.icon_mode {
+                    TILE_OPEN_CONTENT_OPACITY
+                } else {
+                    0.0
+                };
+                self.content_panel.visual.set_opacity(start_opacity);
             }
             self.content_panel.visual.set_visible(true);
             let _ = self.redraw_content();
+            let fade_curve = if self.icon_mode {
+                Curve::Decelerate
+            } else {
+                Curve::Linear
+            };
             let _ = self.motion.fade_to(
                 &self.content_panel.visual,
                 1.0,
                 motion::FASTER,
-                Curve::Linear,
+                fade_curve,
             );
         }
-        // Open: WinUI Expander's 333 ms decelerate. Close: 167 ms eased in and out, as Liquid
-        // Glass always closed. Expander's collapse curve (1,1,0,1) is almost vertical at
-        // mid-time: a 560 px fence lost up to 288 px in one frame and read as a cut (88 px now).
-        let (dur, curve) = if rolled {
+        // Start the tween clock AFTER any synchronous resize / content rasterise above, so the
+        // first frame never jumps past the work done on click.
+        let anim_now = Instant::now();
+        // Open: WinUI Expander's 333 ms decelerate (175 ms for snappy icon-mode tiles). Close:
+        // 167 ms eased in and out (135 ms decelerate for icon-mode tiles).
+        let (dur, curve) = if self.icon_mode {
+            if rolled {
+                (TILE_CLOSE_DUR, Curve::Decelerate)
+            } else {
+                (TILE_OPEN_DUR, Curve::Decelerate)
+            }
+        } else if rolled {
             (motion::FAST, Curve::Smooth)
         } else {
             (motion::SLOW, Curve::Decelerate)
         };
-        let curve = if self.theme.liquid_glass {
+        let curve = if self.theme.liquid_glass && !self.icon_mode {
             Curve::Smooth
         } else {
             curve
@@ -1349,8 +1384,8 @@ impl FenceViewState {
         self.roll_anim = Some(RollAnim {
             height: self
                 .motion
-                .tween(cur_h as f32, to_h as f32, dur, curve, now),
-            width: to_w.map(|w| self.motion.tween(cur_w as f32, w as f32, dur, curve, now)),
+                .tween(cur_h as f32, to_h as f32, dur, curve, anim_now),
+            width: to_w.map(|w| self.motion.tween(cur_w as f32, w as f32, dur, curve, anim_now)),
             rolled_at_end: rolled,
         });
         // A fence that gets smaller: its shadow sets out a frame before the plate does
@@ -1367,19 +1402,19 @@ impl FenceViewState {
         // Chevron angle (and anything else reading the roll progress) moves with the height:
         // same duration and curve, continuous when a roll is reversed mid-flight.
         self.roll_t
-            .retarget(rolled as u8 as f32, self.anim_dur(dur), curve, now);
+            .retarget(rolled as u8 as f32, self.anim_dur(dur), curve, anim_now);
         // A left tab column keeps its pills where they are (it has no item count to make room
         // for, and it is hidden while rolled).
         if self.tabs.len() > 1 && self.tab_drag.is_none() && !self.tabs_on_rail() {
-            self.sync_tab_slides(&prev, now);
+            self.sync_tab_slides(&prev, anim_now);
         }
         // 时钟与日期 or a plugin with a caption (feedback #175): the title row swaps the name for
         // the time (the caption), or back; the new text fades in as a folder's name does, and
         // the clock ticks at what it now shows.
         if self.caption_when_rolled().is_some() {
             if self.motion.enabled() {
-                self.chrome_fades.snap(ChromeKey::TitleSwap, 1.0, now);
-                self.chrome_fades.set(true, ChromeKey::TitleSwap, 0.0, now);
+                self.chrome_fades.snap(ChromeKey::TitleSwap, 1.0, anim_now);
+                self.chrome_fades.set(true, ChromeKey::TitleSwap, 0.0, anim_now);
             }
             if self.clock.is_some() {
                 self.arm_clock();

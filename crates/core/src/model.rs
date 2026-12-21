@@ -323,6 +323,9 @@ pub struct Settings {
     pub windows_desktop_hotkey: Option<String>,
     #[serde(default)]
     pub icons: IconSettings,
+    /// 图标模式的外观参数：预设、透明度、磨砂强度、圆角、间距、边框高光与角标样式。
+    #[serde(default)]
+    pub icon_tile: IconTileSettings,
     /// The user's Desktop folder as last seen, so a moved desktop (OneDrive, another drive) can
     /// have its item records re-pointed instead of orphaned.
     #[serde(default)]
@@ -611,6 +614,7 @@ impl Default for Settings {
             peek: PeekSettings::default(),
             windows_desktop_hotkey: None,
             icons: IconSettings::default(),
+            icon_tile: IconTileSettings::default(),
             desktop_path: None,
             tools: ToolSettings::default(),
             live_wallpaper: LiveWallpaperSettings::default(),
@@ -1219,6 +1223,11 @@ pub struct AppearanceOverride {
     /// The tint washes only the title row instead of the whole glass.
     #[serde(default)]
     pub tint_title_only: bool,
+    /// Optional per-fence surface override (`pureWhite`, `light`, `dark`, `clear`).
+    /// When set to anything other than `followTheme`, overrides the fence chrome and
+    /// foreground ink (matching icon-mode expanded panel surfaces).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<IconTileSurface>,
     /// This fence's bar in a tab strip (None = its tint).
     #[serde(default)]
     pub tab_rgb: Option<[u8; 3]>,
@@ -1388,6 +1397,129 @@ impl Default for IconSettings {
     }
 }
 
+/// 图标模式方块预设样式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum IconTilePreset {
+    /// 深雾亚克力磨砂（默认推荐）
+    #[default]
+    DarkGlass,
+    /// 浅雾液态玻璃
+    LightGlass,
+    /// 极简微透
+    Minimal,
+}
+
+/// 图标模式数量角标样式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum IconTileBadge {
+    /// 深雾磨砂胶囊（默认）
+    #[default]
+    DarkGlass,
+    /// 浅雾白胶囊
+    LightGlass,
+    /// 悬停时才显示
+    HoverOnly,
+}
+
+/// 图标模式方块底色风格（切换后，方块底色和展开后的栅栏底色保持一致）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum IconTileSurface {
+    /// 跟随主题模式自动（默认）
+    #[default]
+    FollowTheme,
+    /// 深色磨砂透明（展开后同为深色磨砂）
+    Dark,
+    /// 浅色磨砂透明（展开后同为浅色磨砂）
+    Light,
+    /// 纯白底（展开后同为纯白卡片）
+    PureWhite,
+    /// 雾感灰底（纯不透明雾感灰卡片，展开后同为雾感灰）
+    MistGray,
+    /// 纯透明（展开后同为清透玻璃）
+    Clear,
+}
+
+/// 图标模式外观参数（在设置页中实时调节并立即刷新所有图标方块）。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, rename_all = "camelCase")]
+pub struct IconTileSettings {
+    pub preset: IconTilePreset,
+    /// 底色风格（同步开启时同时控制方块与展开面板；关闭时仅控制方块）
+    pub surface: IconTileSurface,
+    /// 是否让展开后的栅栏底色与图标方块底色保持同步
+    #[serde(default = "default_true")]
+    pub sync_surface: bool,
+    /// 展开后的栅栏底色（仅在 `sync_surface == false` 时生效）
+    #[serde(default)]
+    pub panel_surface: IconTileSurface,
+    /// 图标方块边长 DIP（44.0..=80.0，默认 56.0）
+    #[serde(default = "default_tile_size")]
+    pub size: f32,
+    /// 玻璃底色浓度（0.08..=0.75）
+    pub alpha: f32,
+    /// 磨砂模糊/颗粒强度（0.0..=1.0）
+    pub frost: f32,
+    /// 圆角半径 DIP（8.0..=24.0）
+    pub radius: f32,
+    /// 2×2 内图标间距 DIP（2.0..=8.0）
+    pub gap: f32,
+    /// 高光细边亮度（0.08..=0.60）
+    pub rim: f32,
+    /// 数量角标样式
+    pub badge: IconTileBadge,
+    /// true = 右上角，false = 右下角
+    pub badge_top: bool,
+}
+
+fn default_tile_size() -> f32 {
+    56.0
+}
+
+impl Default for IconTileSettings {
+    fn default() -> Self {
+        Self {
+            preset: IconTilePreset::DarkGlass,
+            surface: IconTileSurface::FollowTheme,
+            sync_surface: true,
+            panel_surface: IconTileSurface::FollowTheme,
+            size: default_tile_size(),
+            alpha: 0.51,
+            frost: 0.75,
+            radius: 15.0,
+            gap: 4.0,
+            rim: 0.28,
+            badge: IconTileBadge::DarkGlass,
+            badge_top: false,
+        }
+    }
+}
+
+impl IconTileSettings {
+    pub fn clamped(self) -> Self {
+        Self {
+            preset: self.preset,
+            surface: self.surface,
+            sync_surface: self.sync_surface,
+            panel_surface: self.panel_surface,
+            size: self.size.clamp(44.0, 80.0),
+            alpha: self.alpha.clamp(0.08, 0.75),
+            frost: self.frost.clamp(0.0, 1.0),
+            radius: self.radius.clamp(8.0, 24.0),
+            gap: self.gap.clamp(2.0, 8.0),
+            rim: self.rim.clamp(0.08, 0.60),
+            badge: self.badge,
+            badge_top: self.badge_top,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1458,6 +1590,11 @@ pub struct Fence {
     /// configuration, off in one saved before the option existed.
     #[serde(default)]
     pub free_placement: bool,
+    /// 图标模式: the fence rests as one desktop-shortcut-sized tile (a 2×2 preview of its first
+    /// items, its item count as a corner badge and its name below) and opens into the full
+    /// fence when clicked. Off = the normal fence.
+    #[serde(default)]
+    pub icon_mode: bool,
     /// 自由摆放: the grid cell `[column, row]` of each icon, counted from the top-left of the
     /// work area. Kept per monitor setup like `geometry` (Explorer keeps its icon positions
     /// per resolution too).
@@ -1510,6 +1647,7 @@ impl Fence {
             bottom_anchored: false,
             desktop_layout: false,
             free_placement: false,
+            icon_mode: false,
             desktop_cells: BTreeMap::new(),
             tool: None,
             smart: None,

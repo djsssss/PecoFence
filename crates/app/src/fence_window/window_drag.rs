@@ -62,6 +62,7 @@ pub(super) fn flush_window_drag(
         radius,
         group,
         hang,
+        is_tile,
     ) = {
         let mut guard = view.borrow_mut();
         let Some(v) = guard.as_mut() else {
@@ -71,6 +72,7 @@ pub(super) fn flush_window_drag(
             .roll_anim
             .as_ref()
             .map(|a| a.height.value_at(now).round() as i32);
+        let is_tile = v.as_tile();
         // The room a rolled-up fence opens into (the landing outline keeps it on screen).
         let hang = v
             .remote_drag
@@ -109,6 +111,7 @@ pub(super) fn flush_window_drag(
                 _ => None,
             },
             hang,
+            is_tile,
         )
     };
     let began = Instant::now();
@@ -183,7 +186,7 @@ pub(super) fn flush_window_drag(
             move_members(members, &placed);
             show_guides(&behavior, target_hwnd, &guides);
         }
-        None => update_drag_feedback(&behavior, target_hwnd, &rect, hang, merge, &guides, radius),
+        None => update_drag_feedback(&behavior, target_hwnd, &rect, hang, merge, &guides, radius, is_tile),
     }
     if hint_changed {
         queue.push(Command::MergeHint {

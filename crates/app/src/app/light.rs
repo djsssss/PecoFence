@@ -197,12 +197,24 @@ impl App {
         let dark = (self.window_for(fence)).map_or(self.theme_mode == ThemeMode::Dark, |w| {
             w.draws_light_text(self.theme_mode)
         });
+        let surface = match self
+            .state
+            .fence(fence)
+            .and_then(|f| f.appearance.as_ref()?.surface)
+        {
+            Some(pecofence_core::IconTileSurface::PureWhite) => "pureWhite",
+            Some(pecofence_core::IconTileSurface::MistGray) => "mistGray",
+            Some(pecofence_core::IconTileSurface::Light) => "light",
+            Some(pecofence_core::IconTileSurface::Dark) => "dark",
+            Some(pecofence_core::IconTileSurface::Clear) => "clear",
+            _ => "followTheme",
+        };
         let (_, size, _) = self.light_shown(fence);
         json!({
             "lang": pecofence_core::i18n::language().tag(),
             "theme": pecofence_core::plugins::theme(dark),
             "settings": super::plugins::plugin_settings(m, &saved),
-            "fence": { "id": fence.to_string(), "width": size.0, "height": size.1 },
+            "fence": { "id": fence.to_string(), "width": size.0, "height": size.1, "surface": surface },
         })
     }
 
@@ -629,6 +641,24 @@ impl App {
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
                     let caption = view.caption.take();
+                    if let Some(surface_str) = view.surface.take() {
+                        let desired = match surface_str.as_str() {
+                            "pureWhite" => Some(pecofence_core::IconTileSurface::PureWhite),
+                            "mistGray" => Some(pecofence_core::IconTileSurface::MistGray),
+                            "light" => Some(pecofence_core::IconTileSurface::Light),
+                            "dark" => Some(pecofence_core::IconTileSurface::Dark),
+                            "clear" => Some(pecofence_core::IconTileSurface::Clear),
+                            _ => None,
+                        };
+                        let host_id = self.state.host_of(fence);
+                        let current = self
+                            .state
+                            .fence(host_id)
+                            .and_then(|f| f.appearance.as_ref()?.surface);
+                        if current != desired {
+                            self.set_fence_surface(host_id, desired);
+                        }
+                    }
                     let rows = self.plugin_rows(fence, view);
                     // Shown now, or kept aside while its pictures are decoded (`hold_rows`).
                     let view = super::tools::RowsContent::Plugin(number, rows, menu, caption);

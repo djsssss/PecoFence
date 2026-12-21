@@ -897,6 +897,10 @@ pub(super) fn on_capturechanged(
         v.drag = None;
         v.slider_drag = None;
         v.click_pending = None;
+        if v.tile_held {
+            v.tile_held = false;
+            let _ = v.redraw_chrome_only();
+        }
         v.rbutton_press = None;
         // A note press that lost the capture is no click, and a dragged to-do goes back. A
         // press with Alt in an editor that is closing stays (`TodoDrag::editor_closing`).

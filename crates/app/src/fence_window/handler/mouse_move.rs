@@ -814,7 +814,9 @@ pub(super) fn on_mousemove(
     // Client-area pointer inside the title row (a control's box) still
     // counts as hovering the row, so the pill / chevron do not drop; a
     // left tab column is the title bar.
-    let in_title = if v.tabs_on_rail() {
+    let in_title = if v.icon_mode && v.rolled_up {
+        true
+    } else if v.tabs_on_rail() {
         x < v.content_x
     } else {
         y < v.row_h_px()

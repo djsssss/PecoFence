@@ -505,8 +505,10 @@ impl Plugin {
                     "minute" => 60_000,
                     _ => 0,
                 };
-                // At least a second; aligned, a whole number of its unit.
-                let step = (seconds.max(1.0) * 1000.0) as u64;
+                // Unaligned timers may run down to 200 ms for responsive controls; aligned ones
+                // stay at least one whole unit (second / minute).
+                let min_s = if unit > 0 { 1.0 } else { 0.2 };
+                let step = (seconds.max(min_s) * 1000.0) as u64;
                 let step = if unit > 0 {
                     step.div_ceil(unit) * unit
                 } else {

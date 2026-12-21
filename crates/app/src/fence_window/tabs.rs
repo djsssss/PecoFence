@@ -845,6 +845,9 @@ impl FenceViewState {
     /// Window height (device px) of a rolled fence: its title row, or (tabs on the left) the
     /// column collapsed to fit every tab, at most the expanded height.
     pub(super) fn rolled_h_px(&self) -> i32 {
+        if self.icon_mode {
+            return self.tile_h_px();
+        }
         if self.tabs_on_rail() {
             self.rail_rows_height_px(RAIL_COLLAPSED_BOTTOM)
                 .min(self.expanded_h_px)
@@ -912,6 +915,9 @@ impl FenceViewState {
     /// Window width (device px) of a rolled fence: its expanded width, the left column's, or
     /// with `rollUp.compactRolled` the width its title row needs.
     pub(super) fn rolled_w_px(&self) -> i32 {
+        if self.icon_mode {
+            return self.tile_w_px();
+        }
         if self.tabs_on_rail() {
             self.rail_px()
         } else if self.compacts() {
@@ -924,7 +930,7 @@ impl FenceViewState {
     /// The window is narrower than the fence it opens to: collapsed to its left tab column, or
     /// rolled to the width of its title row.
     pub(super) fn narrowed(&self) -> bool {
-        self.column_collapsed || self.compact_collapsed
+        self.column_collapsed || self.compact_collapsed || self.tile_collapsed
     }
 
     /// `rollUp.compactRolled` applies: rolled up, the title row (no left tab column) is only as

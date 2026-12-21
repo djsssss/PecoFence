@@ -264,6 +264,9 @@ pub struct FenceDto {
     /// The tint washes only the title row.
     #[serde(default)]
     pub tint_title_only: bool,
+    /// Per-fence surface override: `followTheme` | `dark` | `light` | `pureWhite` | `clear`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
     /// This fence's bar in a tab strip: `#RRGGBB`, or `null` = its tint.
     #[serde(default)]
     pub tab_color: Option<String>,

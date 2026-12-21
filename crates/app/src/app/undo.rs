@@ -51,10 +51,12 @@ pub(super) enum UndoStep {
     /// The fence 「桌面」's "+N" mark made for the icons that found no cell: Ctrl+Z puts those
     /// icons back into 「桌面」 and takes the fence away if nothing else is in it by then.
     SpillFence { fence: FenceId, items: Vec<ItemId> },
-    /// Icons 「立即应用」 sorted: where each was, grouped by the fence it went to.
+    /// Icons 「立即应用」 / 「自动整理到对应组」 sorted: where each was, grouped by the fence
+    /// it went to, and any new icon-mode groups created by the sort (removed on undo if empty).
     Refiled {
         id: u64,
         places: Vec<(FenceId, Vec<(FenceId, pecofence_core::ItemRef)>)>,
+        created: Vec<FenceId>,
     },
     /// A file renamed in a fence (renamed directly, so Windows' undo list does not hold it).
     Renamed { from: PathBuf, to: PathBuf },
@@ -554,8 +556,193 @@ impl App {
         self.push_undo(UndoStep::Refiled {
             id,
             places: refiled.places,
+            created: Vec::new(),
         });
         (refiled.moved, Some(id))
+    }
+
+    /// 「自动整理到对应组」: sorts items currently inside `source` into matching fences (rules
+    /// first, then built-in type categories). When a category has no matching fence yet, a new
+    /// icon-mode group is created on the next free tile-grid slot. Fully undoable via 撤销 /
+    /// Ctrl+Z (items return to `source` and any still-empty auto-created groups are removed).
+    pub(super) fn auto_sort_fence(&mut self, source: FenceId) {
+        if !self.state.fence(source).is_some_and(|f| f.holds_items()) {
+            return;
+        }
+        let Some(work) = self
+            .window_for(source)
+            .and_then(|w| {
+                let r = w.resting_rect();
+                self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            })
+            .or_else(|| self.state.work_areas.first().cloned())
+        else {
+            return;
+        };
+        let entries = shell::enumerate_desktop();
+        let mut moves: Vec<(ItemId, FenceId, pecofence_core::AssignedBy)> = Vec::new();
+        let mut created: Vec<FenceId> = Vec::new();
+        let mut created_titles: Vec<String> = Vec::new();
+        let mut reserved_tiles: Vec<RECT> = Vec::new();
+        let inbox = self.state.inbox_id();
+
+        for entry in &entries {
+            if entry.origin == shell::EntryOrigin::Namespace {
+                continue;
+            }
+            let Some(item_id) = self.state.item_id_of_entry(entry) else {
+                continue;
+            };
+            if self.state.config.fence_of_item(self.state.layout, item_id) != Some(source) {
+                continue;
+            }
+            let facts = self.state.facts_for(entry);
+            let target = match self.state.config.rules.evaluate(&facts) {
+                pecofence_core::rules::Decision::Skip => continue,
+                pecofence_core::rules::Decision::Route {
+                    target: pecofence_core::rules::Target::Fence(fid),
+                    rule,
+                } => {
+                    if fid == source {
+                        continue;
+                    }
+                    self.state
+                        .routable_fence(fid)
+                        .map(|f| (f, pecofence_core::AssignedBy::Rule(rule)))
+                }
+                pecofence_core::rules::Decision::Route {
+                    target: pecofence_core::rules::Target::Inbox,
+                    rule,
+                } => {
+                    if inbox == Some(source) {
+                        continue;
+                    }
+                    inbox.map(|f| (f, pecofence_core::AssignedBy::Rule(rule)))
+                }
+                pecofence_core::rules::Decision::Default(_) => None,
+            };
+
+            let chosen = match target {
+                Some(pair) => Some(pair),
+                None => {
+                    let Some(group_title) = pecofence_core::rules::classify(&facts)
+                        .map(auto_sort_group_title)
+                    else {
+                        continue;
+                    };
+                    if let Some(existing) = self.state.find_fence_by_title(group_title) {
+                        if existing == source {
+                            continue;
+                        }
+                        Some((existing, pecofence_core::AssignedBy::User))
+                    } else {
+                        let (x, y, tw, th) = self.next_free_tile_origin(&work, &reserved_tiles);
+                        let scale = work.scale();
+                        let ew = (320.0 * scale).round() as i32;
+                        let eh = (260.0 * scale).round() as i32;
+                        let rect = RECT {
+                            left: x,
+                            top: y,
+                            right: x + ew,
+                            bottom: y + eh,
+                        };
+                        let Some(new_id) = self.state.new_fence(group_title, rect) else {
+                            continue;
+                        };
+                        if let Some(f) = self.state.fence_mut(new_id) {
+                            f.icon_mode = true;
+                            f.rolled_up = true;
+                            f.expanded_h = 260.0;
+                        }
+                        reserved_tiles.push(RECT {
+                            left: x,
+                            top: y,
+                            right: x + tw,
+                            bottom: y + th,
+                        });
+                        created.push(new_id);
+                        created_titles.push(group_title.to_string());
+                        Some((new_id, pecofence_core::AssignedBy::User))
+                    }
+                }
+            };
+
+            if let Some((to, by)) = chosen
+                && to != source
+            {
+                moves.push((item_id, to, by));
+            }
+        }
+
+        if moves.is_empty() {
+            // Defensive cleanup in case anything was created without receiving an item.
+            for fid in created {
+                if self
+                    .state
+                    .fence(fid)
+                    .is_some_and(|f| f.holds_items() && f.items.is_empty())
+                {
+                    self.state.delete_fence(fid);
+                }
+            }
+            self.toast(pecofence_core::i18n::text("没有可整理到其他组的项目。").to_string());
+            return;
+        }
+
+        let mut moved = 0usize;
+        let mut places: Vec<(FenceId, Vec<(FenceId, pecofence_core::ItemRef)>)> = Vec::new();
+        for (item_id, to, by) in moves {
+            let before = self.state.item_places(&[item_id]);
+            if self
+                .state
+                .config
+                .assign(self.state.layout, item_id, to, by)
+                .is_none()
+            {
+                continue;
+            }
+            moved += 1;
+            match places.iter_mut().find(|(dest, _)| *dest == to) {
+                Some((_, list)) => list.extend(before),
+                None => places.push((to, before)),
+            }
+        }
+
+        if moved == 0 {
+            for fid in created {
+                if self
+                    .state
+                    .fence(fid)
+                    .is_some_and(|f| f.holds_items() && f.items.is_empty())
+                {
+                    self.state.delete_fence(fid);
+                }
+            }
+            self.toast(pecofence_core::i18n::text("没有可整理到其他组的项目。").to_string());
+            return;
+        }
+
+        self.state.mark_dirty();
+        tracing::info!(
+            %source,
+            moved,
+            created = ?created_titles,
+            "auto-sorted fence items"
+        );
+        let id = NEXT_REFILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.push_undo(UndoStep::Refiled {
+            id,
+            places,
+            created: created.clone(),
+        });
+        if !created.is_empty() {
+            self.resync_windows();
+        }
+        self.refresh_all();
+        self.schedule_save();
+        if !self.offer_undo_auto_sorted(id, moved, &created_titles) {
+            self.toast(auto_sort_summary(moved, &created_titles));
+        }
     }
 
     /// Ctrl+Z: undoes the newest step. A file operation started here that is still running
@@ -723,7 +910,11 @@ impl App {
                 }
                 usize::from(empty)
             }
-            UndoStep::Refiled { id, places } => {
+            UndoStep::Refiled {
+                id,
+                places,
+                created,
+            } => {
                 let mut n = 0;
                 let mut touched: Vec<FenceId> = Vec::new();
                 for (to, back) in &places {
@@ -737,8 +928,24 @@ impl App {
                         }
                     }
                 }
+                let mut removed_any = false;
+                for fid in created {
+                    let empty = self
+                        .state
+                        .fence(fid)
+                        .is_some_and(|f| f.holds_items() && f.items.is_empty());
+                    if empty && self.state.delete_fence(fid) {
+                        removed_any = true;
+                        n += 1;
+                    }
+                }
+                if removed_any {
+                    self.resync_windows();
+                }
                 for f in touched {
-                    self.refresh_fence(f);
+                    if self.state.fence(f).is_some() {
+                        self.refresh_fence(f);
+                    }
                 }
                 if self
                     .undo_notice
@@ -1035,6 +1242,38 @@ impl App {
         }
     }
 
+    fn offer_undo_auto_sorted(&mut self, id: u64, moved: usize, created: &[String]) -> bool {
+        if !self.undo_notice_due("auto sorted") {
+            return false;
+        }
+        let title = auto_sort_summary(moved, created);
+        let body =
+            pecofence_core::i18n::text("点“撤销”，或在栅栏上按 Ctrl+Z，就能把它们放回原处。");
+        if self.retarget_undo_notice(&title, body, UndoNotice::Refiled(id)) {
+            return true;
+        }
+        self.undo_notice = None;
+        match crate::notice::Notice::show(
+            &self.ctx,
+            &title,
+            body,
+            pecofence_core::i18n::text("撤销"),
+            crate::notice::locale(),
+            &self.undo_notice_avoid_rects(),
+        ) {
+            Ok(notice) => {
+                tracing::info!(moved, created = ?created, "undo notice shown for auto-sort");
+                notice.stay_for(crate::notice::UNDO_SHOW_FOR_MS);
+                self.undo_notice = Some((notice, UndoNotice::Refiled(id)));
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "undo notice not shown");
+                false
+            }
+        }
+    }
+
     /// Fence `fence` was sent away from the current virtual desktop; its window showed on
     /// `before` until then.
     pub(super) fn note_desktops_for_undo(&mut self, fence: FenceId, before: Vec<String>) {
@@ -1103,5 +1342,30 @@ impl App {
         if event == crate::notice::NoticeEvent::Action {
             self.undo_from_notice(target);
         }
+    }
+}
+
+fn auto_sort_group_title(cat: pecofence_core::rules::TypeCategory) -> &'static str {
+    use pecofence_core::rules::TypeCategory;
+    match cat {
+        TypeCategory::Programs | TypeCategory::Shortcuts => "程序",
+        TypeCategory::Installers => "安装包",
+        TypeCategory::Folders => "文件夹",
+        TypeCategory::Images => "图片",
+        TypeCategory::Video => "视频",
+        TypeCategory::Music => "音乐",
+        TypeCategory::Archives => "压缩包",
+        TypeCategory::Documents => "文件与文档",
+    }
+}
+
+fn auto_sort_summary(moved: usize, created: &[String]) -> String {
+    if created.is_empty() {
+        pecofence_core::i18n::format("已整理 {0} 个项目", &[moved.to_string()])
+    } else {
+        pecofence_core::i18n::format(
+            "已整理 {0} 个项目（新建图标组：{1}）",
+            &[moved.to_string(), created.join("、")],
+        )
     }
 }

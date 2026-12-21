@@ -31,6 +31,9 @@ pub struct View {
     /// What the fence's title row shows in place of its name while the fence is rolled up (a
     /// clock's time, the days to a date): one line of at most [`MAX_CAPTION`] characters.
     pub caption: Option<String>,
+    /// Optional per-fence surface override requested atomically by the plugin (`pureWhite`,
+    /// `mistGray`, `light`, `dark`, `clear`, `followTheme`).
+    pub surface: Option<String>,
 }
 
 /// The longest `view.caption` (characters); the rest is cut.
@@ -171,9 +174,14 @@ pub struct Cell {
     pub slider: Option<f32>,
     pub image: Option<String>,
     pub height: Option<f32>,
+    /// Optional animated equalizer badge drawn at the bottom-right corner of the image:
+    /// `"playing"` (smoothly animated 3-bar green waveform) or `"muted"` (static gray).
+    pub eq: Option<String>,
     /// A fixed width in DIPs, and where the text sits in it: `left`, `center`, `right`.
     pub width: Option<f32>,
     pub align: Option<String>,
+    /// Space after this cell in DIPs (overrides default cell gap).
+    pub gap: Option<f32>,
     pub fill: bool,
     pub under: bool,
     #[serde(deserialize_with = "blur")]
@@ -403,6 +411,18 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
         None | Some(Value::Null) => {}
         Some(Value::String(text)) => view.caption = caption(text),
         Some(_) => dropped.push("caption".into()),
+    }
+    match value.get("surface") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) => {
+            let s = text.trim();
+            if matches!(s, "pureWhite" | "mistGray" | "light" | "dark" | "clear" | "followTheme") {
+                view.surface = Some(s.to_string());
+            } else {
+                dropped.push("surface".into());
+            }
+        }
+        Some(_) => dropped.push("surface".into()),
     }
     dropped.sort();
     dropped.dedup();

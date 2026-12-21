@@ -769,3 +769,21 @@ pub(super) fn on_zoom_press(h: &HandlerCtx, hwnd: HWND, lparam: isize) -> Option
     }
     Some(0)
 }
+
+/// `WM_APP_TILE_PRESS`: while an icon-mode fence is open, a press outside it puts it back into
+/// its tile.
+pub(super) fn on_tile_press(h: &HandlerCtx, hwnd: HWND, lparam: isize) -> Option<isize> {
+    let HandlerCtx { view, .. } = h;
+    let pt = pecofence_platform::POINT {
+        x: msg::lo_i16(lparam),
+        y: msg::hi_i16(lparam),
+    };
+    let closed = view
+        .borrow_mut()
+        .as_mut()
+        .is_some_and(|v| v.tile_press_at(hwnd, pt));
+    if closed {
+        tracing::debug!("icon tile closed by a click outside the fence");
+    }
+    Some(0)
+}

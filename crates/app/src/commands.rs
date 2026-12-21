@@ -106,6 +106,9 @@ pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
+/// A mouse press anywhere while an icon-mode fence is open (fence_window/icon_mode.rs; lParam
+/// the screen point): a press outside it puts it back into its tile.
+pub const WM_APP_TILE_PRESS: u32 = msg::WM_APP + 53;
 /// A worker thread has the shell's names of the icons, asked again
 /// (`App::follow_extensions_setting`, `Command::NamesListed`).
 pub const WM_APP_NAMES_LISTED: u32 = msg::WM_APP + 52;

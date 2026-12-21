@@ -13,3 +13,22 @@ and limitations under the License.
 
 Third-party components keep their own licenses; see third_party/README.md and the
 THIRD-PARTY-LICENSES.txt file shipped with each release.
+
+---
+
+Modifications in this fork (PecoFence Enhanced):
+Copyright 2026 djsssss
+
+This derivative work is based on DayuanJiang/PecoFence (v0.5.6, commit 0f8f73e,
+https://github.com/DayuanJiang/PecoFence), licensed under the Apache License, Version 2.0.
+
+Summary of modifications:
+- Added native icon-mode tile customization, menu label ("切换回栅栏模式"), and fixed
+  occasional hover flashing by keeping 24 DIP preview icons in needed_icons().
+- Added opaque MistGray surface (#383e48), 16 DIP corner radius clamping for PureWhite/MistGray,
+  and atomic pf.show({ surface }) switching with theme-aware equalizer badge cutout.
+- Enabled exact autoHeight support for light plugin / script fences.
+- Lowered unaligned pf.every() minimum timer interval in plugin-host from 1.0s to 0.2s.
+- Added standalone lightweight Audio Mixer plugin (plugins/audio-mixer/, v3.10.0) using
+  Direct2D / QuickJS with zero WebView2, automatic Chromium History/Favicons resolution,
+  in-place desktop app muting, exact multi-factor tab jumping, and ~0.25s live sync.

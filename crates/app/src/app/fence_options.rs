@@ -197,6 +197,7 @@ pub(super) enum FenceProp {
     Opacity(Option<f32>),
     Tint(Option<[u8; 3]>),
     TintTitleOnly(bool),
+    Surface(Option<pecofence_core::IconTileSurface>),
     /// None = the tab's tint.
     TabColor(Option<[u8; 3]>),
     TitleColor(TitleColorChoice),
@@ -364,6 +365,18 @@ pub(super) fn parse_fence_prop(
             }
         }
         "tintTitleOnly" => FenceProp::TintTitleOnly(as_bool()?),
+        "surface" => {
+            const ALLOWED: &[&str] = &["followTheme", "dark", "light", "pureWhite", "mistGray", "clear"];
+            FenceProp::Surface(match as_str(ALLOWED)? {
+                "followTheme" => None,
+                "dark" => Some(pecofence_core::IconTileSurface::Dark),
+                "light" => Some(pecofence_core::IconTileSurface::Light),
+                "pureWhite" => Some(pecofence_core::IconTileSurface::PureWhite),
+                "mistGray" => Some(pecofence_core::IconTileSurface::MistGray),
+                "clear" => Some(pecofence_core::IconTileSurface::Clear),
+                _ => return Err(bad(ALLOWED)),
+            })
+        }
         "titleColor" => {
             const ALLOWED: &[&str] = &["theme", "tint", "white", "black", "#RRGGBB"];
             FenceProp::TitleColor(match as_str(ALLOWED)? {
@@ -622,6 +635,41 @@ impl App {
         self.schedule_save();
     }
 
+    /// 图标模式 on or off (a window-level flag: a tab sets its host's). On, the fence rests as
+    /// one desktop-shortcut tile (rolling up to it at once, then saved as rolled up so a restart
+    /// brings the tile back). Off, it opens as the ordinary fence from its saved rect.
+    pub(super) fn set_fence_icon_mode(&mut self, fence: FenceId, on: bool, from: &'static str) {
+        let host = self.state.host_of(fence);
+        tracing::info!(%host, on, from, "icon mode switched");
+        self.state.set_icon_mode(host, on);
+        if let Some(w) = self.fences.get(&host) {
+            w.set_icon_mode(on);
+            if on {
+                // A tile always rests rolled up.
+                if let Some(f) = self.state.fence_mut(host) {
+                    f.rolled_up = true;
+                }
+                w.set_rolled(true);
+            } else if w.is_rolled() {
+                // Back to the panel: open from its saved rect.
+                w.set_expand_upward(self.state.fence(host).is_some_and(|f| f.expand_upward));
+                w.set_rolled(false);
+                if let Some(f) = self.state.fence_mut(host) {
+                    f.rolled_up = false;
+                }
+            }
+        }
+        // The window's size and place follow the new state (tile rect or saved rect).
+        self.apply_auto_height(host);
+        if let Some(w) = self.fences.get(&host) {
+            let rect = w.rect();
+            let expanded = w.expanded_height_px();
+            let rolled = w.is_rolled();
+            self.record_bounds(host, rect, rolled, expanded, from);
+        }
+        self.schedule_save();
+    }
+
     /// 向上展开 (a window-level flag: a tab sets its host's). Nothing moves: a rolled title row
     /// stays where it is and its expanded rect is recorded again around it (switched on, above
     /// it where it fits there, see `AppState::set_fence_bounds`; switched off, below it, like
@@ -808,6 +856,17 @@ impl App {
     pub(super) fn set_fence_tint_title_only(&mut self, fence: FenceId, on: bool) {
         let host = self.state.host_of(fence);
         self.state.set_tint_title_only(host, on);
+        self.apply_fence_appearance(host);
+        self.schedule_save();
+    }
+
+    pub(super) fn set_fence_surface(
+        &mut self,
+        fence: FenceId,
+        surface: Option<pecofence_core::IconTileSurface>,
+    ) {
+        let host = self.state.host_of(fence);
+        self.state.set_surface(host, surface);
         self.apply_fence_appearance(host);
         self.schedule_save();
     }
@@ -1039,6 +1098,14 @@ impl App {
             "opacity": opacity,
             "tint": tint.map(hex),
             "tintTitleOnly": h.appearance.as_ref().is_some_and(|a| a.tint_title_only),
+            "surface": match h.appearance.as_ref().and_then(|a| a.surface) {
+                Some(pecofence_core::IconTileSurface::Dark) => "dark",
+                Some(pecofence_core::IconTileSurface::Light) => "light",
+                Some(pecofence_core::IconTileSurface::PureWhite) => "pureWhite",
+                Some(pecofence_core::IconTileSurface::MistGray) => "mistGray",
+                Some(pecofence_core::IconTileSurface::Clear) => "clear",
+                _ => "followTheme",
+            },
             "tabColor": f.appearance.as_ref().and_then(|a| a.tab_rgb).map(hex),
             "titleColor": title_color,
             "titleSize": title_size,
@@ -1285,6 +1352,7 @@ impl App {
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),
             FenceProp::TintTitleOnly(on) => self.set_fence_tint_title_only(fence, on),
+            FenceProp::Surface(s) => self.set_fence_surface(fence, s),
             FenceProp::TabColor(rgb) => self.set_fence_tab_color(fence, rgb),
             FenceProp::TitleColor(choice) => {
                 let (tint, _, _) = self.style_of(host);

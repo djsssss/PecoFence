@@ -366,6 +366,14 @@ pub(super) fn on_keydown(
             } else {
                 v.selected.clear();
                 v.type_ahead.clear();
+                // 图标模式: Esc puts an opened tile back into its tile.
+                if v.icon_mode && !v.roll_target() && v.roll_anim.is_none() {
+                    tracing::debug!(
+                        fence = %h.fence_id,
+                        "Esc: icon-mode fence rolls back into its tile"
+                    );
+                    queue.push(Command::ToggleRollUp(h.fence_id));
+                }
                 // During a Peek the fence itself is in front after a press on its title (a
                 // press on its icons leaves the keyboard with the dimmer, which ends the Peek
                 // at Esc): Esc ends the Peek here too. It ended nothing, three times over,

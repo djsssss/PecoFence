@@ -929,6 +929,7 @@ pub(super) fn fence_style_for(f: &pecofence_core::Fence) -> FenceStyle {
     FenceStyle {
         tint: a.and_then(|a| a.tint_rgb).map(rgb),
         tint_title_only: a.is_some_and(|a| a.tint_title_only),
+        surface: a.and_then(|a| a.surface),
         title_color: a.and_then(|a| a.title_rgb).map(rgb),
         title_size: match a.and_then(|a| a.title_size).unwrap_or_default() {
             TitleSize::Small => 0,

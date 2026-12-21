@@ -1708,6 +1708,20 @@ impl AppState {
         self.names_read = names;
     }
 
+    /// Looks up the catalog id of `entry` (by path), if registered.
+    pub fn item_id_of_entry(&self, entry: &DesktopEntry) -> Option<ItemId> {
+        let key = ItemKey::from_path(&entry.path.to_string_lossy());
+        self.catalog.get(&key).copied()
+    }
+
+    /// First routable fence in the current layout whose title matches `title` (case-insensitive).
+    pub fn find_fence_by_title(&self, title: &str) -> Option<FenceId> {
+        self.fences()
+            .iter()
+            .find(|f| f.holds_items() && f.title.eq_ignore_ascii_case(title))
+            .map(|f| f.id)
+    }
+
     /// `id` if it is a fence that can hold routed desktop items. A folder portal never shows
     /// `fence.items` (its content comes from the folder), so routing into one would make the
     /// item vanish from every fence.
@@ -1738,7 +1752,7 @@ impl AppState {
         }
     }
 
-    fn facts_for(&self, entry: &DesktopEntry) -> pecofence_core::ItemFacts {
+    pub(crate) fn facts_for(&self, entry: &DesktopEntry) -> pecofence_core::ItemFacts {
         let last_opened = self
             .catalog
             .get(&ItemKey::from_path(&entry.path.to_string_lossy()))
@@ -3533,6 +3547,11 @@ impl AppState {
         self.set_fence_field(id, |f| &mut f.locked, on);
     }
 
+    /// 图标模式: the fence rests as one desktop-shortcut tile.
+    pub fn set_icon_mode(&mut self, id: FenceId, on: bool) {
+        self.set_fence_field(id, |f| &mut f.icon_mode, on);
+    }
+
     pub fn set_exclude_from_quick_hide(&mut self, id: FenceId, on: bool) {
         self.set_fence_field(id, |f| &mut f.exclude_from_quick_hide, on);
     }
@@ -3688,6 +3707,12 @@ impl AppState {
     /// The tint washes only the title row.
     pub fn set_tint_title_only(&mut self, id: FenceId, on: bool) {
         self.edit_appearance(id, |a| a.tint_title_only = on);
+    }
+
+    /// Optional per-fence panel surface override (`None` or `FollowTheme` clears it).
+    pub fn set_surface(&mut self, id: FenceId, surface: Option<pecofence_core::IconTileSurface>) {
+        let surface = surface.filter(|&s| s != pecofence_core::IconTileSurface::FollowTheme);
+        self.edit_appearance(id, |a| a.surface = surface);
     }
 
     /// The fence's bar in a tab strip (None = its tint).

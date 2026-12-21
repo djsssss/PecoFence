@@ -605,6 +605,7 @@ impl App {
     /// Opens the settings window on `page` (a `data-page` of the navigation), scrolled to the
     /// element with id `focus`.
     pub(super) fn open_settings_page(&mut self, page: &'static str, focus: Option<&'static str>) {
+        self.settings_focus_fence = None;
         self.open_settings();
         match &self.settings {
             Some(host) if host.ready => self.post_show_page(page, focus),
@@ -1554,9 +1555,9 @@ impl App {
                 // Outside `on_plugin_action`: no state is pushed and nothing is counted.
                 Some("pluginPictures") => self.send_plugin_pictures(&v),
                 Some(
-                    name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
-                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
-                    | "pluginAsked" | "pluginDeclined" | "pluginLocalFolder"
+                    name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginRemoveFences"
+                    | "pluginUninstall" | "pluginPage" | "pluginSetting" | "pluginKey"
+                    | "pluginItemRemove" | "pluginAsked" | "pluginDeclined" | "pluginLocalFolder"
                     | "pluginLocalInstall" | "pluginLocalCancel"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
@@ -1799,6 +1800,19 @@ impl App {
         if new.idle_opacity != old.idle_opacity {
             for w in self.fences.values() {
                 w.refresh_idle_opacity();
+            }
+        }
+        let tile_changed = new.icon_tile != old.icon_tile;
+        let tile_size_changed = (new.icon_tile.size - old.icon_tile.size).abs() > 0.1;
+        if tile_changed {
+            self.ctx.behavior.icon_tile.set(new.icon_tile.clamped());
+            for w in self.fences.values() {
+                if tile_size_changed && w.is_icon_mode() && w.is_rolled() {
+                    let _ = w.settle_rolled_size();
+                }
+                if w.is_rolled() || w.is_icon_mode() {
+                    w.redraw();
+                }
             }
         }
         // Only whole rows show with 「调整大小时按整行整列对齐」 on: redraw.

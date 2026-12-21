@@ -265,8 +265,13 @@ const CMD_FENCE_PLUGIN_SETTINGS: u32 = 1930;
 /// The inbox's 为空时自动隐藏 (in place of 删除栅栏).
 const CMD_FENCE_HIDE_EMPTY: u32 = 305;
 const CMD_FENCE_DESKTOP_LAYOUT: u32 = 306;
+/// 自动整理到对应组 in the fence menu: sorts items in this fence into matching fences,
+/// auto-creating icon-mode groups for missing categories (undoable via 撤销 / Ctrl+Z).
+const CMD_FENCE_AUTO_SORT: u32 = 397;
 /// 自由摆放 in the 「桌面」 fence menu (on only while it is arranged like the desktop).
 const CMD_FENCE_FREE_PLACEMENT: u32 = 398;
+/// 图标模式 in the fence menu: the fence rests as one desktop-shortcut tile.
+const CMD_FENCE_ICON_MODE: u32 = 399;
 /// 小图标 … 大图标: one id per `layout::ICON_SIZE_PRESETS` entry, in its order.
 const CMD_FENCE_ICON_FIRST: u32 = 310;
 const CMD_FENCE_ICON_LAST: u32 = CMD_FENCE_ICON_FIRST + ICON_SIZE_PRESETS.len() as u32 - 1;
@@ -1815,6 +1820,26 @@ impl App {
             arranged,
         )
         .icon(if h.locked { glyph::UNLOCK } else { glyph::LOCK });
+        // 图标模式: the fence rests as one desktop-shortcut tile (a 2×2 preview, a count badge
+        // and its name) and opens on click. Not on tools or a desktop-arranged fence.
+        menu.item(
+            CMD_FENCE_ICON_MODE,
+            if h.icon_mode {
+                pecofence_core::i18n::text("切换回栅栏模式")
+            } else {
+                pecofence_core::i18n::text("图标模式")
+            },
+            false,
+            arranged || f.tool.is_some() || f.smart.is_some(),
+        )
+        .icon(glyph::VIEW_ALL);
+        menu.item(
+            CMD_FENCE_AUTO_SORT,
+            pecofence_core::i18n::text("自动整理到对应组"),
+            false,
+            arranged || f.tool.is_some() || f.smart.is_some() || !f.holds_items(),
+        )
+        .icon(glyph::SORT);
         // 在哪个虚拟桌面显示: offered once there is more than one virtual desktop (or the
         // window is bound to one already). 「桌面」 shows on every desktop: new desktop items
         // land there.
@@ -2121,6 +2146,8 @@ impl App {
                 self.schedule_save();
             }
             CMD_FENCE_LOCK => self.set_fence_locked(host, !h.locked),
+            CMD_FENCE_ICON_MODE => self.set_fence_icon_mode(host, !h.icon_mode, "fence menu"),
+            CMD_FENCE_AUTO_SORT => self.auto_sort_fence(fence),
             CMD_FENCE_VD_ALL => {
                 self.set_fence_desktops(host, Vec::new(), "fence menu");
             }
@@ -2129,7 +2156,10 @@ impl App {
                 self.set_fence_desktops(host, vec![key], "fence menu");
             }
             CMD_FENCE_FIT => self.fit_to_content_by_user(fence, "fence menu"),
-            CMD_FENCE_OPTIONS => self.open_fence_options(fence),
+            CMD_FENCE_OPTIONS => {
+                self.settings_focus_fence = None;
+                self.open_settings_page("general", None);
+            }
             CMD_FENCE_NEW => {
                 let rect = self.place_new_fence(3, 200.0, x, y, Some(host));
                 self.create_fence_with_rename(rect);

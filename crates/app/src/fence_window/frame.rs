@@ -467,13 +467,22 @@ impl FrameHandle {
             // animation, in the pass that redraws everything anyway).
             v.update_backdrop();
             let (w, h) = window::window_rect_size(hwnd);
+            let old_content_size = v.content_panel.size_px();
+            let skip_content_redraw =
+                v.icon_mode && rolled_at_end == Some(false) && !v.reveal_after_height;
             if let Err(e) = v.layout_panels(w, h).and_then(|_| {
                 // An icon size step made the fence shorter after its place was chosen: the
                 // selected icon was left below the new lower edge.
                 if std::mem::take(&mut v.reveal_after_height) && !v.rolled_up {
                     v.reveal_selection();
                 }
-                v.redraw()
+                // Opening an icon-mode tile already rasterised the content at its final size in
+                // `start_roll_anim`; avoid a duplicate full redraw when landing at the same size.
+                if skip_content_redraw && v.content_panel.size_px() == old_content_size {
+                    v.draw_chrome_panel()
+                } else {
+                    v.redraw()
+                }
             }) {
                 tracing::error!(error = %e, "redraw after height animation failed");
             }

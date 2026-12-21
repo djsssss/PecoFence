@@ -34,6 +34,7 @@ impl FenceWindow {
         title: &str,
         is_inbox: bool,
         rolled_up: bool,
+        icon_mode: bool,
         expand_upward: bool,
         row_bottom: bool,
         icon_size: u32,
@@ -47,11 +48,23 @@ impl FenceWindow {
         let handler = Self::make_handler(ctx, fence_id, view.clone());
         let shadow = ShadowWindow::create(&ctx.shadow_class, ctx.shadow_style.get())?;
 
+        let init_tile_side = ctx.behavior.icon_tile.get().clamped().size;
+        let init_tile_w = (init_tile_side + 28.0).max(80.0);
+        let init_tile_h = TILE_TOP_PAD_DIP + init_tile_side + TILE_LABEL_GAP_DIP + LABEL_DIP;
         let height = if rolled_up {
-            (ctx.theme.borrow().title_height * (monitors::system_dpi().max(96) as f32 / 96.0))
-                .round() as i32
+            if icon_mode {
+                (init_tile_h * (monitors::system_dpi().max(96) as f32 / 96.0)).round() as i32
+            } else {
+                (ctx.theme.borrow().title_height * (monitors::system_dpi().max(96) as f32 / 96.0))
+                    .round() as i32
+            }
         } else {
             bounds.bottom - bounds.top
+        };
+        let rolled_w = if icon_mode {
+            (init_tile_w * (monitors::system_dpi().max(96) as f32 / 96.0)).round() as i32
+        } else {
+            bounds.right - bounds.left
         };
         // Desktop automation needs an activatable app window. Keep the production
         // transparency path: a GDI redirection bitmap would fill the clipped corners and
@@ -70,7 +83,7 @@ impl FenceWindow {
             .bounds(
                 bounds.left,
                 bounds.top,
-                bounds.right - bounds.left,
+                if rolled_up { rolled_w } else { bounds.right - bounds.left },
                 height.max(1),
             )
             .create(handler)?;
@@ -112,6 +125,7 @@ impl FenceWindow {
         let mut state = FenceViewState {
             fence_id,
             title: title.to_string(),
+            icon_mode,
             rolled_up,
             is_inbox,
             expanded_h_px: expanded_h_px.max(1),
@@ -121,6 +135,8 @@ impl FenceWindow {
             zoom_far: None,
             zoom_press: None,
             zoom_anim: None,
+            tile_press: None,
+            tile_held: false,
             label_lines,
             items,
             tabs: Vec::new(),
@@ -288,6 +304,7 @@ impl FenceWindow {
             expanded_w_px: bounds.right - bounds.left,
             column_collapsed: false,
             compact_collapsed: false,
+            tile_collapsed: rolled_up && icon_mode,
             _target: target,
             root,
             idle_layer,
@@ -432,9 +449,16 @@ impl FenceWindow {
         if rolled_up {
             // `bounds` is the expanded rect: the title row sits at its top, or at its bottom for
             // a fence that last opened upward.
-            let th = state.title_h_px();
-            let top = top_for_height(row_bottom, &bounds, th);
-            let _ = window.set_bounds(bounds.left, top, bounds.right - bounds.left, th);
+            if icon_mode {
+                let th = state.tile_h_px();
+                let w = state.tile_w_px();
+                let top = top_for_height(row_bottom, &bounds, th);
+                let _ = window.set_bounds(bounds.left, top, w, th);
+            } else {
+                let th = state.title_h_px();
+                let top = top_for_height(row_bottom, &bounds, th);
+                let _ = window.set_bounds(bounds.left, top, bounds.right - bounds.left, th);
+            }
         }
         state.update_backdrop();
         state.snap_chrome_fades();
@@ -970,6 +994,7 @@ impl FenceWindow {
             v.expanded_w_px = rect.right - rect.left;
             v.column_collapsed = rolled && v.tabs_on_rail();
             v.compact_collapsed = rolled && v.compacts();
+            v.tile_collapsed = rolled && v.icon_mode;
             v.rail_dip = v.measure_rail_w();
             v.roll_t = Tween::at(rolled as u8 as f32, Instant::now());
             v.arm_clock();
@@ -2399,6 +2424,14 @@ impl FenceWindow {
                     out.insert(item.draw_key(icons));
                 }
             }
+            // Keep the first 4 preview icons of icon-mode tiles in the CPU/GPU caches so idle
+            // trimming never evicts them and causes a placeholder flash on hover.
+            if v.icon_mode {
+                let preview_px = (PREVIEW_ICON_DIP * (v.dpi as f32 / 96.0)).round() as u32;
+                for item in v.items.iter().take(4) {
+                    out.insert(icons.draw_key(&item.icon_key, preview_px));
+                }
+            }
         }
     }
 
@@ -2623,7 +2656,9 @@ impl FenceWindow {
                 return None;
             }
             let (cur_w, _) = window::window_rect_size(v.hwnd);
-            let w = if v.tabs_on_rail() {
+            let w = if v.icon_mode {
+                v.tile_w_px()
+            } else if v.tabs_on_rail() {
                 v.rail_dip = v.measure_rail_w();
                 v.rail_px()
             } else if v.compacts() {
@@ -2635,6 +2670,7 @@ impl FenceWindow {
             };
             v.column_collapsed = v.tabs_on_rail();
             v.compact_collapsed = v.compacts();
+            v.tile_collapsed = v.icon_mode;
             (w, v.rolled_h_px(), v.row_bottom)
         };
         let r = self.rect();
@@ -2748,6 +2784,29 @@ impl FenceWindow {
 
     pub fn set_auto_height(&self, on: bool) {
         self.with_view(|v| v.auto_height = on);
+    }
+
+    /// 图标模式 on or off. Turning it on puts the fence into its tile (rolled up) and keeps it
+    /// there; turning it off opens the fence again (`App::set_fence_icon_mode` places the window
+    /// from the saved rect after this).
+    pub fn is_icon_mode(&self) -> bool {
+        self.view.borrow().as_ref().is_some_and(|v| v.icon_mode)
+    }
+
+    pub fn set_icon_mode(&self, on: bool) {
+        let mut guard = self.view.borrow_mut();
+        let Some(v) = guard.as_mut() else {
+            return;
+        };
+        if v.icon_mode == on {
+            return;
+        }
+        v.icon_mode = on;
+        v.tile_collapsed = on && v.rolled_up;
+        if !on {
+            v.tile_press = None;
+            v.tile_held = false;
+        }
     }
 
     /// 锁定位置和大小 on or off. A locked fence keeps the lock glyph's slot before the chevron
@@ -2902,12 +2961,16 @@ impl FenceWindow {
         self.with_view(|v| {
             if v.style != style {
                 let previous_ink = v.material_foreground().label_look();
-                // A new 色调 changes the plate too: the text colour is picked afresh.
-                if v.style.tint != style.tint || v.style.tint_title_only != style.tint_title_only {
+                let surface_changed = v.style.surface != style.surface;
+                // A new 色调 or 底色 changes the plate too: the text colour is picked afresh.
+                if v.style.tint != style.tint
+                    || v.style.tint_title_only != style.tint_title_only
+                    || surface_changed
+                {
                     v.forget_text_choice("tint");
                 }
                 v.style = style;
-                if previous_ink != v.material_foreground().label_look() {
+                if surface_changed || previous_ink != v.material_foreground().label_look() {
                     let _ = v.redraw();
                 } else {
                     let _ = v.redraw_chrome_only();
@@ -2935,7 +2998,7 @@ impl FenceWindow {
         self.view
             .borrow()
             .as_ref()
-            .filter(|v| !v.bare() && !v.shows_tool())
+            .filter(|v| !v.bare() && (!v.shows_tool() || v.script.is_some()))
             .and_then(|v| v.auto_height_px())
     }
 
@@ -3801,8 +3864,13 @@ impl FenceWindow {
             let leaving = v.leaving.len();
             v.leaving.retain(|l| !replaced.contains(&l.icon_key));
             any |= v.leaving.len() != leaving;
-            if any && !(v.rolled_up && v.roll_anim.is_none()) {
-                let _ = v.redraw_content();
+            if any && (v.as_tile() || !(v.rolled_up && v.roll_anim.is_none())) {
+                if v.as_tile() {
+                    v.icons_pending = true;
+                    let _ = v.redraw_chrome_only();
+                } else {
+                    let _ = v.redraw_content();
+                }
             }
         });
     }
@@ -3811,8 +3879,12 @@ impl FenceWindow {
     pub fn redraw_if_pending_icons(&self) {
         self.with_view(|v| {
             // Icons live on the content surface only, hidden while rolled up (as in `redraw`).
-            if v.has_pending_icons() && !(v.rolled_up && v.roll_anim.is_none()) {
-                let _ = v.redraw_content();
+            if v.has_pending_icons() && (v.as_tile() || !(v.rolled_up && v.roll_anim.is_none())) {
+                if v.as_tile() {
+                    let _ = v.redraw_chrome_only();
+                } else {
+                    let _ = v.redraw_content();
+                }
             }
         });
     }

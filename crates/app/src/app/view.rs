@@ -95,13 +95,14 @@ impl App {
                     },
                     checked: c.checked,
                     bold: c.bold,
-                    gap: None,
+                    gap: c.gap,
                     // A button's second click is a click too (rapid clicks on Next count) and
                     // also sends `dblclick`; a check box and a slider take it as a press.
                     dbl: c.id.is_some() && c.check.is_none() && c.slider.is_none(),
                     checkbox: c.check,
                     image: file(c.image),
                     image_height: c.height.unwrap_or(96.0),
+                    eq: c.eq,
                     fill: c.fill,
                     under: c.under,
                     id: c.id,

@@ -9,7 +9,9 @@ use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
 use crate::text_shadow::TextShadows;
-use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
+use crate::theme::{
+    TextFx, Theme, font_display, font_icons, font_small, font_text, lerp, with_alpha,
+};
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
 use std::cell::{Cell, Ref, RefCell};
 use std::mem::ManuallyDrop;
@@ -410,6 +412,8 @@ pub struct FenceStyle {
     pub tint: Option<ColorF>,
     /// The tint washes only the title row.
     pub tint_title_only: bool,
+    /// Optional per-fence surface override (`PureWhite`, `Light`, `Dark`, `Clear`).
+    pub surface: Option<pecofence_core::IconTileSurface>,
     pub title_color: Option<ColorF>,
     /// 0 = small (12), 1 = normal (14), 2 = large (16), 3 = extra large (18).
     pub title_size: u8,
@@ -459,6 +463,289 @@ pub struct TitleDeco {
 /// Lock (Segoe Fluent E72E): the glyph of a fence whose position and size are locked, shown
 /// before the chevron while the pointer is over the fence.
 pub const LOCK_GLYPH: &str = "\u{E72E}";
+
+/// 图标模式方块预设样式（渲染层枚举，与 core 的 IconTilePreset 对应）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconTilePresetKind {
+    #[default]
+    DarkGlass,
+    LightGlass,
+    Minimal,
+}
+
+/// 图标模式数量角标样式（渲染层枚举，与 core 的 IconTileBadge 对应）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconTileBadgeKind {
+    #[default]
+    DarkGlass,
+    LightGlass,
+    HoverOnly,
+}
+
+/// 图标模式方块底色风格（与 core 的 IconTileSurface 对应）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconTileSurfaceKind {
+    #[default]
+    FollowTheme,
+    Dark,
+    Light,
+    PureWhite,
+    MistGray,
+    Clear,
+}
+
+/// 图标模式实时外观参数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconTileLook {
+    pub preset: IconTilePresetKind,
+    pub surface: IconTileSurfaceKind,
+    pub alpha: f32,
+    pub frost: f32,
+    pub radius: f32,
+    pub gap: f32,
+    pub rim: f32,
+    pub badge: IconTileBadgeKind,
+    pub badge_top: bool,
+}
+
+impl Default for IconTileLook {
+    fn default() -> Self {
+        Self {
+            preset: IconTilePresetKind::DarkGlass,
+            surface: IconTileSurfaceKind::FollowTheme,
+            alpha: 0.51,
+            frost: 0.75,
+            radius: 15.0,
+            gap: 4.0,
+            rim: 0.28,
+            badge: IconTileBadgeKind::DarkGlass,
+            badge_top: false,
+        }
+    }
+}
+
+/// Signed distance to a rounded rectangle centred at (0, 0) with half-extents (hx, hy).
+#[inline]
+fn rounded_rect_sdf(px: f32, py: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = px.abs() - (hx - r).max(0.0);
+    let qy = py.abs() - (hy - r).max(0.0);
+    let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    out + inside - r
+}
+
+/// Samples a premultiplied BGRA image with bilinear filtering (clamped to edges).
+#[inline]
+fn sample_bgra(img: &Image, fx: f32, fy: f32) -> [f32; 4] {
+    let w = img.width as i32;
+    let h = img.height as i32;
+    if w <= 0 || h <= 0 {
+        return [0.0; 4];
+    }
+    let fx = fx.clamp(0.0, (w - 1) as f32);
+    let fy = fy.clamp(0.0, (h - 1) as f32);
+    let x0 = fx.floor() as i32;
+    let y0 = fy.floor() as i32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let px = |x: i32, y: i32| -> [f32; 4] {
+        let idx = ((y * w + x) * 4) as usize;
+        [
+            img.bgra[idx] as f32,
+            img.bgra[idx + 1] as f32,
+            img.bgra[idx + 2] as f32,
+            img.bgra[idx + 3] as f32,
+        ]
+    };
+    let a = px(x0, y0);
+    let b = px(x1, y0);
+    let c = px(x0, y1);
+    let d = px(x1, y1);
+    let mut out = [0.0; 4];
+    for ch in 0..4 {
+        let top = a[ch] + (b[ch] - a[ch]) * tx;
+        let bot = c[ch] + (d[ch] - c[ch]) * tx;
+        out[ch] = top + (bot - top) * ty;
+    }
+    out
+}
+
+/// Fast separable box-blur pass on a small RGBA/BGRA buffer (tile size only, ~96×96 px).
+fn box_blur_rgb(buf: &mut [f32], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let mut tmp = vec![0.0_f32; buf.len()];
+    let inv = 1.0 / (radius * 2 + 1) as f32;
+    // Horizontal
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0.0_f32; 3];
+            for dx in -(radius as isize)..=(radius as isize) {
+                let sx = (x as isize + dx).clamp(0, (w - 1) as isize) as usize;
+                let idx = (y * w + sx) * 3;
+                sum[0] += buf[idx];
+                sum[1] += buf[idx + 1];
+                sum[2] += buf[idx + 2];
+            }
+            let out = (y * w + x) * 3;
+            tmp[out] = sum[0] * inv;
+            tmp[out + 1] = sum[1] * inv;
+            tmp[out + 2] = sum[2] * inv;
+        }
+    }
+    // Vertical
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0.0_f32; 3];
+            for dy in -(radius as isize)..=(radius as isize) {
+                let sy = (y as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                let idx = (sy * w + x) * 3;
+                sum[0] += tmp[idx];
+                sum[1] += tmp[idx + 1];
+                sum[2] += tmp[idx + 2];
+            }
+            let out = (y * w + x) * 3;
+            buf[out] = sum[0] * inv;
+            buf[out + 1] = sum[1] * inv;
+            buf[out + 2] = sum[2] * inv;
+        }
+    }
+}
+
+/// Crops the wallpaper backdrop strictly under `tile`, applies optional extra frost blur +
+/// delicate acrylic noise grain, and masks it with a smooth anti-aliased rounded rectangle.
+#[allow(clippy::too_many_arguments)]
+fn build_frosted_tile_image(
+    crop: &Image,
+    win_w_dip: f32,
+    win_h_dip: f32,
+    tile: Rect,
+    tw_px: u32,
+    th_px: u32,
+    radius_px: f32,
+    frost: f32,
+) -> Image {
+    let w = tw_px.max(1) as usize;
+    let h = th_px.max(1) as usize;
+    let win_w = win_w_dip.max(1.0);
+    let win_h = win_h_dip.max(1.0);
+    let mut rgb = vec![0.0_f32; w * h * 3];
+    for y in 0..h {
+        let v = (tile.top + (y as f32 + 0.5) / h as f32 * tile.height()) / win_h;
+        let fy = v * (crop.height.saturating_sub(1)) as f32;
+        for x in 0..w {
+            let u = (tile.left + (x as f32 + 0.5) / w as f32 * tile.width()) / win_w;
+            let fx = u * (crop.width.saturating_sub(1)) as f32;
+            let s = sample_bgra(crop, fx, fy);
+            let idx = (y * w + x) * 3;
+            rgb[idx] = s[0];
+            rgb[idx + 1] = s[1];
+            rgb[idx + 2] = s[2];
+        }
+    }
+    let blur_r = (frost * 4.5).round() as usize;
+    if blur_r > 0 {
+        box_blur_rgb(&mut rgb, w, h, blur_r);
+        if frost > 0.6 {
+            box_blur_rgb(&mut rgb, w, h, (blur_r / 2).max(1));
+        }
+    }
+    // Delicate acrylic grain scaled by frost.
+    let noise = crate::backdrop::noise_tile();
+    let nw = noise.width as usize;
+    let nh = noise.height as usize;
+    let grain_k = (0.25 + 0.85 * frost).clamp(0.0, 1.1);
+    let hx = w as f32 * 0.5;
+    let hy = h as f32 * 0.5;
+    let r = radius_px.min(hx.min(hy));
+    let mut bgra = vec![0_u8; w * h * 4];
+    for y in 0..h {
+        let py = y as f32 + 0.5 - hy;
+        for x in 0..w {
+            let px = x as f32 + 0.5 - hx;
+            let dist = rounded_rect_sdf(px, py, hx - 0.5, hy - 0.5, r);
+            let a = (0.5 - dist).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let src = (y * w + x) * 3;
+            let mut b = rgb[src];
+            let mut g = rgb[src + 1];
+            let mut rv = rgb[src + 2];
+            if nw > 0 && nh > 0 && frost > 0.05 {
+                let ni = ((y % nh) * nw + (x % nw)) * 4;
+                let na = noise.bgra[ni + 3] as f32 / 255.0 * grain_k;
+                if na > 0.0 {
+                    b = b * (1.0 - na) + noise.bgra[ni] as f32;
+                    g = g * (1.0 - na) + noise.bgra[ni + 1] as f32;
+                    rv = rv * (1.0 - na) + noise.bgra[ni + 2] as f32;
+                }
+            }
+            let out = (y * w + x) * 4;
+            bgra[out] = (b.clamp(0.0, 255.0) * a).round() as u8;
+            bgra[out + 1] = (g.clamp(0.0, 255.0) * a).round() as u8;
+            bgra[out + 2] = (rv.clamp(0.0, 255.0) * a).round() as u8;
+            bgra[out + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    Image {
+        width: w as u32,
+        height: h as u32,
+        bgra,
+    }
+}
+
+/// True when all four corners of `img` are opaque (photos, square app tiles), so rounding and
+/// cover-cropping make them sit cleanly inside the 2×2 folder grid.
+fn has_opaque_corners(img: &Image) -> bool {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w < 4 || h < 4 || img.bgra.len() < w * h * 4 {
+        return false;
+    }
+    let a = |x: usize, y: usize| img.bgra[(y * w + x) * 4 + 3];
+    a(0, 0) >= 235 && a(w - 1, 0) >= 235 && a(0, h - 1) >= 235 && a(w - 1, h - 1) >= 235
+}
+
+/// Center-crops an opaque icon/photo to a square and masks it with anti-aliased rounded corners.
+fn build_rounded_cover_icon(img: &Image, size_px: u32, radius_px: f32) -> Image {
+    let s = size_px.max(1) as usize;
+    let iw = img.width as f32;
+    let ih = img.height as f32;
+    let side = iw.min(ih);
+    let ox = (iw - side) * 0.5;
+    let oy = (ih - side) * 0.5;
+    let half = s as f32 * 0.5;
+    let r = radius_px.min(half);
+    let mut bgra = vec![0_u8; s * s * 4];
+    for y in 0..s {
+        let py = y as f32 + 0.5 - half;
+        let fy = oy + (y as f32 + 0.5) / s as f32 * side - 0.5;
+        for x in 0..s {
+            let px = x as f32 + 0.5 - half;
+            let dist = rounded_rect_sdf(px, py, half - 0.5, half - 0.5, r);
+            let a = (0.5 - dist).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let fx = ox + (x as f32 + 0.5) / s as f32 * side - 0.5;
+            let c = sample_bgra(img, fx, fy);
+            let out = (y * s + x) * 4;
+            bgra[out] = (c[0] * a).round().clamp(0.0, 255.0) as u8;
+            bgra[out + 1] = (c[1] * a).round().clamp(0.0, 255.0) as u8;
+            bgra[out + 2] = (c[2] * a).round().clamp(0.0, 255.0) as u8;
+            bgra[out + 3] = (c[3].max(0.0) * a).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Image {
+        width: s as u32,
+        height: s as u32,
+        bgra,
+    }
+}
 
 /// Interaction state of the title row, sampled per draw: fade alphas (0..=1) from the app's
 /// client tweens plus the instant pressed flags (WinUI swaps pressed brushes at KeyTime 0).
@@ -3367,6 +3654,421 @@ impl FenceChrome {
         Ok(())
     }
 
+    /// 图标模式: draws a fence that rests as one desktop-shortcut tile: a rounded square with a
+    /// 2×2 preview of its first items, its item count as a corner badge, and its name under it.
+    /// The window is `width` x `height` DIPs; the tile is centred horizontally at the top.
+    /// 图标模式: draws a frosted-glass rounded tile with a 2×2 preview of the first four items,
+    /// a refined count pill badge and the fence name under it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_icon_tile(
+        &self,
+        session: &DrawingSession<'_>,
+        bitmaps: &mut BitmapCache,
+        theme: &Theme,
+        scale: f32,
+        width: f32,
+        height: f32,
+        tile: Rect,
+        backdrop: Backdrop<'_>,
+        look: IconTileLook,
+        icons: &[(&str, Option<&Image>)],
+        count: usize,
+        caption: &str,
+        hover: f32,
+        pressed: bool,
+        focused: bool,
+    ) -> Result<()> {
+        session.clear(ColorF::TRANSPARENT);
+        let light = match look.surface {
+            IconTileSurfaceKind::Dark | IconTileSurfaceKind::MistGray => false,
+            IconTileSurfaceKind::Light | IconTileSurfaceKind::PureWhite => true,
+            IconTileSurfaceKind::Clear | IconTileSurfaceKind::FollowTheme => {
+                theme.mode == crate::theme::ThemeMode::Light
+            }
+        };
+        let hover = hover.clamp(0.0, 1.0);
+        let radius = look
+            .radius
+            .clamp(8.0, 24.0)
+            .min(tile.width().min(tile.height()) * 0.5)
+            .max(0.0);
+        let alpha = look.alpha.clamp(0.08, 0.75);
+        let frost = look.frost.clamp(0.0, 1.0);
+        let gap = look.gap.clamp(2.0, 8.0);
+        let rim = look.rim.clamp(0.08, 0.60);
+
+        // Avoid sub-pixel scaling on hover so the tiny 2×2 preview icons never shimmer/flicker;
+        // keep a crisp press-down scale only when clicking the tile.
+        let scale_amt: f32 = if pressed { 0.975 } else { 1.0 };
+        let centre = Vector2::new(
+            tile.left + tile.width() * 0.5,
+            tile.top + tile.height() * 0.5,
+        );
+        let saved = session.transform();
+        if (scale_amt - 1.0).abs() > 0.0001 {
+            session.set_transform(&(Matrix3x2::scale_around(scale_amt, scale_amt, centre) * saved));
+        }
+
+        // 1. Soft multi-layer ambient shadow strictly matching the rounded tile (no giant box).
+        let shadow_mul = 1.0 + 0.16 * hover - 0.18 * (pressed as u8 as f32);
+        let shadow_base = if light { 0.10 } else { 0.24 };
+        for (grow, dy, k) in [(3.0_f32, 3.0_f32, 0.36_f32), (1.0, 2.0, 0.55), (0.0, 1.0, 0.78)] {
+            let sr = Rect::from_xywh(
+                tile.left - grow,
+                tile.top - grow * 0.6 + dy,
+                tile.width() + grow * 2.0,
+                tile.height() + grow * 2.0,
+            );
+            let sb = session.create_solid_brush(ColorF::new(
+                0.0,
+                0.0,
+                0.0,
+                (shadow_base * k * shadow_mul).clamp(0.0, 0.5),
+            ))?;
+            session.fill_rounded_rect(&RoundedRect::uniform(sr, radius + grow * 0.6), &sb);
+        }
+
+        // 2. Real frosted wallpaper backdrop masked smoothly to the rounded tile (skipped for
+        // PureWhite so it reads as a crisp solid white card, and lightly frosted for Clear).
+        let tw_px = (tile.width() * scale).round().max(1.0) as u32;
+        let th_px = (tile.height() * scale).round().max(1.0) as u32;
+        let radius_px = radius * scale;
+        let draw_frost = !matches!(
+            look.surface,
+            IconTileSurfaceKind::PureWhite | IconTileSurfaceKind::MistGray
+        );
+        if draw_frost {
+            match backdrop {
+                Backdrop::Glass(crop, _) if crop.image.width > 0 && crop.image.height > 0 => {
+                    let eff_frost = if look.surface == IconTileSurfaceKind::Clear {
+                        frost * 0.25
+                    } else {
+                        frost
+                    };
+                    let prefix = format!("tile-bg:{}:", crop.key);
+                    let cache_key = format!(
+                        "{prefix}{}x{}:{:.1}:{:.2}",
+                        tw_px, th_px, radius_px, eff_frost
+                    );
+                    let bmp = match bitmaps.get(&cache_key) {
+                        Some(b) => b,
+                        None => {
+                            bitmaps.remove_prefix(&prefix);
+                            let masked = build_frosted_tile_image(
+                                crop.image,
+                                width,
+                                height,
+                                tile,
+                                tw_px,
+                                th_px,
+                                radius_px,
+                                eff_frost,
+                            );
+                            bitmaps.get_or_upload(session, &cache_key, &masked)?
+                        }
+                    };
+                    let bg_alpha = if look.surface == IconTileSurfaceKind::Clear {
+                        0.45
+                    } else {
+                        1.0
+                    };
+                    session.draw_bitmap(&bmp, &tile, bg_alpha);
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Surface tint veil + subtle specular top sheen.
+        let rr = RoundedRect::uniform(tile, radius);
+        let (top_tint, bot_tint, sheen_top, sheen_mid) = match look.surface {
+            IconTileSurfaceKind::PureWhite => (
+                ColorF::new(1.0, 1.0, 1.0, (0.95 + 0.03 * hover).clamp(0.0, 1.0)),
+                ColorF::new(0.97, 0.98, 0.995, (0.93 + 0.04 * hover).clamp(0.0, 1.0)),
+                (0.18 + 0.08 * hover).clamp(0.0, 0.50),
+                0.04,
+            ),
+            IconTileSurfaceKind::MistGray => (
+                ColorF::new(0.240, 0.264, 0.306, (0.96 + 0.03 * hover).clamp(0.0, 1.0)),
+                ColorF::new(0.208, 0.231, 0.271, (0.96 + 0.03 * hover).clamp(0.0, 1.0)),
+                (0.10 + 0.06 * hover).clamp(0.0, 0.30),
+                0.02,
+            ),
+            IconTileSurfaceKind::Clear => (
+                ColorF::new(1.0, 1.0, 1.0, (0.04 + 0.07 * hover).clamp(0.0, 0.30)),
+                ColorF::new(1.0, 1.0, 1.0, (0.02 + 0.05 * hover).clamp(0.0, 0.24)),
+                (0.14 + 0.08 * hover).clamp(0.0, 0.40),
+                0.02,
+            ),
+            _ => match (look.preset, light) {
+                (IconTilePresetKind::LightGlass, _) => (
+                    ColorF::new(1.0, 1.0, 1.0, (alpha * 0.55 + 0.06 + 0.06 * hover).clamp(0.0, 0.85)),
+                    ColorF::new(0.92, 0.95, 1.0, (alpha * 0.42 + 0.04 + 0.04 * hover).clamp(0.0, 0.80)),
+                    (0.42 + 0.08 * hover).clamp(0.0, 0.70),
+                    0.10,
+                ),
+                (IconTilePresetKind::Minimal, false) => (
+                    ColorF::new(0.06, 0.09, 0.16, (alpha * 0.68 + 0.05 * hover).clamp(0.0, 0.78)),
+                    ColorF::new(0.05, 0.08, 0.14, (alpha * 0.76 + 0.05 * hover).clamp(0.0, 0.82)),
+                    (0.10 + 0.06 * hover).clamp(0.0, 0.45),
+                    0.02,
+                ),
+                (IconTilePresetKind::Minimal, true) => (
+                    ColorF::new(1.0, 1.0, 1.0, (alpha * 0.82 + 0.06 * hover).clamp(0.0, 0.86)),
+                    ColorF::new(0.95, 0.97, 1.0, (alpha * 0.72 + 0.05 * hover).clamp(0.0, 0.82)),
+                    (0.24 + 0.08 * hover).clamp(0.0, 0.60),
+                    0.05,
+                ),
+                (IconTilePresetKind::DarkGlass, false) => (
+                    ColorF::new(0.11, 0.14, 0.21, (alpha * 0.95 + 0.06 * hover).clamp(0.0, 0.84)),
+                    ColorF::new(0.07, 0.09, 0.15, (alpha * 1.12 + 0.06 * hover).clamp(0.0, 0.88)),
+                    (0.15 + 0.08 * hover).clamp(0.0, 0.55),
+                    0.03,
+                ),
+                (IconTilePresetKind::DarkGlass, true) => (
+                    ColorF::new(1.0, 1.0, 1.0, (alpha * 1.05 + 0.06 * hover).clamp(0.0, 0.88)),
+                    ColorF::new(0.94, 0.96, 0.99, (alpha * 0.92 + 0.04 * hover).clamp(0.0, 0.84)),
+                    (0.46 + 0.08 * hover).clamp(0.0, 0.78),
+                    0.12,
+                ),
+            },
+        };
+        let veil = session.create_linear_gradient(
+            Vector2::new(tile.left, tile.top),
+            Vector2::new(tile.left, tile.bottom),
+            &[GradientStop::new(0.0, top_tint), GradientStop::new(1.0, bot_tint)],
+        )?;
+        session.fill_rounded_rect(&rr, &veil);
+
+        let sheen = session.create_linear_gradient(
+            Vector2::new(tile.left, tile.top),
+            Vector2::new(tile.left, tile.bottom),
+            &[
+                GradientStop::new(0.0, ColorF::new(1.0, 1.0, 1.0, sheen_top)),
+                GradientStop::new(0.46, ColorF::new(1.0, 1.0, 1.0, sheen_mid)),
+                GradientStop::new(1.0, ColorF::new(1.0, 1.0, 1.0, 0.0)),
+            ],
+        )?;
+        session.fill_rounded_rect(&rr, &sheen);
+
+        // 4. Dual-edge glass hairline border: subtle dark outer edge + luminous top specular rim.
+        let outer_a = if light { 0.10 } else { 0.30 };
+        let outer_edge = session.create_solid_brush(ColorF::new(0.0, 0.0, 0.0, outer_a))?;
+        session.draw_rounded_rect(
+            &RoundedRect::uniform(
+                Rect::from_xywh(
+                    tile.left - 0.5,
+                    tile.top - 0.5,
+                    tile.width() + 1.0,
+                    tile.height() + 1.0,
+                ),
+                radius + 0.5,
+            ),
+            &outer_edge,
+            0.75,
+        );
+        let rim_top = (rim * (1.0 + 0.30 * hover)).clamp(0.08, 0.85);
+        let rim_bot = (rim * 0.24).clamp(0.03, 0.30);
+        let rim_brush = session.create_linear_gradient(
+            Vector2::new(tile.left, tile.top),
+            Vector2::new(tile.left, tile.bottom),
+            &[
+                GradientStop::new(0.0, ColorF::new(1.0, 1.0, 1.0, rim_top)),
+                GradientStop::new(0.55, ColorF::new(1.0, 1.0, 1.0, rim_top * 0.42)),
+                GradientStop::new(1.0, ColorF::new(1.0, 1.0, 1.0, rim_bot)),
+            ],
+        )?;
+        session.draw_rounded_rect(&rr, &rim_brush, 1.0);
+
+        // 5. Balanced 2×2 preview icons (rounded cover-crop for opaque thumbnails, clean frosted
+        // placeholders for empty/pending slots).
+        let inset = (tile.width() * 0.135).clamp(6.0, 9.5);
+        let cell = (tile.width() - inset * 2.0 - gap).max(1.0) * 0.5;
+        let cell = cell.min(tile.height() - inset * 2.0).max(1.0);
+        let two = cell * 2.0 + gap;
+        let start_x = tile.left + (tile.width() - two) * 0.5;
+        let start_y = tile.top + (tile.height() - two) * 0.5;
+        let slots = [
+            (start_x, start_y),
+            (start_x + cell + gap, start_y),
+            (start_x, start_y + cell + gap),
+            (start_x + cell + gap, start_y + cell + gap),
+        ];
+        let slot_radius = (cell * 0.22).clamp(3.0, 6.0);
+        let empty_fill = session.create_solid_brush(if light {
+            ColorF::new(0.06, 0.09, 0.16, 0.06)
+        } else {
+            ColorF::new(1.0, 1.0, 1.0, 0.09)
+        })?;
+        let empty_edge = session.create_solid_brush(if light {
+            ColorF::new(0.06, 0.09, 0.16, 0.09)
+        } else {
+            ColorF::new(1.0, 1.0, 1.0, 0.12)
+        })?;
+        let empty_ink = session.create_solid_brush(if light {
+            ColorF::new(0.10, 0.14, 0.24, 0.45)
+        } else {
+            ColorF::new(1.0, 1.0, 1.0, 0.52)
+        })?;
+        let glyph_format = TextFormat::with_locale(
+            font_icons(),
+            (cell * 0.56).max(8.0),
+            FontWeight::NORMAL,
+            "zh-CN",
+        )?
+        .with_alignment(TextAlignment::Center)
+        .with_paragraph_alignment(ParagraphAlignment::Center)
+        .with_word_wrapping(WordWrapping::NoWrap);
+        let cell_px = (cell * scale).round().max(1.0) as u32;
+        let snap_dip = |v: f32| (v * scale).round() / scale;
+        let visible = icons.len().min(4);
+        for (i, (key, image)) in icons.iter().take(4).enumerate() {
+            let (x, y) = slots[i];
+            let (sx, sy) = (snap_dip(x), snap_dip(y));
+            let sw = cell_px as f32 / scale;
+            let dest_box = Rect::from_xywh(sx, sy, sw, sw);
+            if let Some(img) = image {
+                if has_opaque_corners(img) {
+                    let rounded_key = format!("tile-ico:{key}:{cell_px}");
+                    let bmp = match bitmaps.get(&rounded_key) {
+                        Some(b) => b,
+                        None => {
+                            let rounded = build_rounded_cover_icon(
+                                img,
+                                cell_px,
+                                (slot_radius * scale).max(1.0),
+                            );
+                            bitmaps.get_or_upload(session, &rounded_key, &rounded)?
+                        }
+                    };
+                    session.draw_bitmap(&bmp, &dest_box, 1.0);
+                } else {
+                    let bmp = bitmaps.get_or_upload(session, key, img)?;
+                    let (iw, ih) = (img.width as f32, img.height as f32);
+                    let k = (sw / iw).min(sw / ih);
+                    let dw = (iw * k * scale).round().max(1.0) / scale;
+                    let dh = (ih * k * scale).round().max(1.0) / scale;
+                    let dest = Rect::from_xywh(
+                        snap_dip(sx + (sw - dw) * 0.5),
+                        snap_dip(sy + (sw - dh) * 0.5),
+                        dw,
+                        dh,
+                    );
+                    session.draw_bitmap(&bmp, &dest, 1.0);
+                }
+            } else {
+                let srr = RoundedRect::uniform(dest_box, slot_radius);
+                session.fill_rounded_rect(&srr, &empty_fill);
+                session.draw_rounded_rect(&srr, &empty_edge, 0.75);
+                session.draw_text("\u{E7C3}", &glyph_format, &dest_box, &empty_ink);
+            }
+        }
+        if visible == 0 {
+            session.draw_text("\u{E7C3}", &glyph_format, &tile, &empty_ink);
+        }
+        session.set_transform(&saved);
+
+        // 6. Refined frosted pill count badge tucked neatly outside the tile edge.
+        let badge_alpha = match look.badge {
+            IconTileBadgeKind::HoverOnly => hover,
+            _ => 1.0,
+        };
+        if count > 0 && badge_alpha > 0.02 {
+            let badge_h = (tile.width() * 0.255).clamp(13.5, 16.5);
+            let badge_pad = (badge_h * 0.27).max(3.5);
+            let text = if count > 999 {
+                "999+".to_string()
+            } else {
+                count.to_string()
+            };
+            let bw = (crate::text::measure_width(&text, &self.badge_format) + badge_pad * 2.0)
+                .max(badge_h);
+            let bx = (tile.right - bw + 6.0).min(width - bw - 1.0);
+            let by = if look.badge_top {
+                (tile.top - 4.0).max(0.5)
+            } else {
+                tile.bottom - badge_h + 3.5
+            };
+            let badge = Rect::from_xywh(bx, by, bw, badge_h);
+            let br = badge_h * 0.5;
+            let b_shadow = session.create_solid_brush(ColorF::new(0.0, 0.0, 0.0, 0.30 * badge_alpha))?;
+            session.fill_rounded_rect(
+                &RoundedRect::uniform(Rect::from_xywh(bx, by + 1.0, bw, badge_h), br),
+                &b_shadow,
+            );
+            let light_badge = matches!(look.badge, IconTileBadgeKind::LightGlass)
+                || (matches!(look.badge, IconTileBadgeKind::DarkGlass)
+                    && light
+                    && matches!(look.preset, IconTilePresetKind::LightGlass));
+            let (fill_c, edge_c, ink_c) = if light_badge {
+                (
+                    ColorF::new(1.0, 1.0, 1.0, 0.90 * badge_alpha),
+                    ColorF::new(0.06, 0.09, 0.16, 0.14 * badge_alpha),
+                    ColorF::new(0.07, 0.09, 0.15, badge_alpha),
+                )
+            } else {
+                (
+                    ColorF::new(0.07, 0.09, 0.14, 0.86 * badge_alpha),
+                    ColorF::new(1.0, 1.0, 1.0, 0.28 * badge_alpha),
+                    ColorF::new(0.97, 0.98, 1.0, badge_alpha),
+                )
+            };
+            let plate = session.create_solid_brush(fill_c)?;
+            let edge = session.create_solid_brush(edge_c)?;
+            session.fill_rounded_rect(&RoundedRect::uniform(badge, br), &plate);
+            session.draw_rounded_rect(&RoundedRect::uniform(badge, br), &edge, 0.9);
+            let ink = session.create_solid_brush(ink_c)?;
+            session.draw_text(&text, &self.badge_format, &badge, &ink);
+        }
+
+        // 7. Name under the tile: one centred line, comfortable gap and soft shadow halo.
+        let label_top = tile.bottom + 5.0;
+        let label_rect = Rect::from_xywh(0.0, label_top, width, (height - label_top).max(1.0));
+        let fitted = crate::text::fit_width(caption, &self.label_format(), (width - 6.0).max(1.0));
+        let label_light = theme.mode == crate::theme::ThemeMode::Light;
+        let ink_color = if label_light {
+            ColorF::from_rgb8(0x0D, 0x12, 0x20)
+        } else {
+            ColorF::new(1.0, 1.0, 1.0, 0.97)
+        };
+        let ink = session.create_solid_brush(ink_color)?;
+        let halo = if label_light {
+            session.create_solid_brush(ColorF::new(1.0, 1.0, 1.0, 0.60))?
+        } else {
+            session.create_solid_brush(ColorF::new(0.0, 0.0, 0.0, 0.64))?
+        };
+        if let Ok(layout) = self.layout(&fitted, &self.label_format(), &label_rect) {
+            let (ways, n) = halo_ways(0.75);
+            for (dx, dy) in &ways[..n] {
+                session.draw_text_layout(
+                    Vector2::new(label_rect.left + dx, label_rect.top + dy),
+                    &layout,
+                    &halo,
+                );
+            }
+            session.draw_text_layout(Vector2::new(label_rect.left, label_rect.top), &layout, &ink);
+        } else {
+            session.draw_text(&fitted, &self.label_format(), &label_rect, &ink);
+        }
+
+        if focused {
+            let outer = session.create_solid_brush(theme.focus_outer)?;
+            let inner = session.create_solid_brush(theme.focus_inner)?;
+            draw_focus_visual(
+                session,
+                Px::new(scale),
+                Rect::from_xywh(
+                    tile.left - 2.0,
+                    tile.top - 2.0,
+                    tile.width() + 4.0,
+                    tile.height() + 4.0,
+                ),
+                &outer,
+                &inner,
+            );
+        }
+        Ok(())
+    }
+
     /// `rolled_up` is the state the fence is rolling to (or resting in) and `roll_t` the roll
     /// progress 0 (expanded) ..= 1 (rolled) that turns the chevron. `bitmaps` holds the
     /// uploaded wallpaper crop and the acrylic noise tile across frames.
@@ -5171,6 +5873,10 @@ pub struct ScriptCellDraw<'a> {
     /// A picture in the cell (`image=`), drawn as tall as `height` DIPs at most and as wide as
     /// the cell's `width` (its own ratio when there is none); the row takes the tallest one.
     pub image: Option<ScriptImageDraw<'a>>,
+    /// Optional animated equalizer badge (`"playing"` / `"muted"`) drawn over the image's
+    /// bottom-right corner, with animation clock `eq_t` (seconds).
+    pub eq: Option<&'a str>,
+    pub eq_t: f32,
     /// `fill=true`: the cell takes the width the others leave (as a slider does), so the cells
     /// after it stay against the right edge; its text ends with an ellipsis where it does not fit.
     pub fill: bool,
@@ -6446,7 +7152,9 @@ impl FenceChrome {
                 natural.push(0.0);
                 continue;
             }
-            if let Some(picture) = &cell.image {
+            if let Some(picture) = &cell.image
+                && cell.text.is_empty()
+            {
                 let (w, h) = Self::cell_picture_size(picture, cell.width, tt.k);
                 cell_h = cell_h.max(h);
                 layouts.push(None);
@@ -6464,6 +7172,8 @@ impl FenceChrome {
             let layout = self.layout_in(text, format, f32::MAX, f32::MAX)?;
             let room = if cell.checkbox.is_some() {
                 tt.todo_room()
+            } else if cell.image.is_some() {
+                (14.0 + 4.5) * tt.k
             } else {
                 0.0
             };
@@ -6478,7 +7188,9 @@ impl FenceChrome {
         }
         // A cell with `under=true` goes under the text cell before it, in the same column: the
         // first cell of a column leads it, and the column is as wide as its widest cell.
-        let plain = |i: usize| cells[i].slider.is_none() && cells[i].image.is_none();
+        let plain = |i: usize| {
+            cells[i].slider.is_none() && (cells[i].image.is_none() || !cells[i].text.is_empty())
+        };
         let mut leader: Vec<usize> = Vec::with_capacity(cells.len());
         for (c, cell) in cells.iter().enumerate() {
             let lead = if cell.under && c > 0 && plain(c) && plain(leader[c - 1]) {
@@ -6528,6 +7240,30 @@ impl FenceChrome {
                 .floor()
         };
         let wrap = stretchers == 0;
+        // Media rows (rows containing an icon with an equalizer badge) highlight as a single
+        // cohesive rounded card across the full row instead of separate per-cell boxes.
+        let media_row = cells.iter().any(|c| c.eq.is_some());
+        let row_hover = if media_row {
+            (0..cells.len())
+                .filter(|&ci| cells[ci].clickable)
+                .map(|ci| fade_of(hover, (row, ci)))
+                .fold(0.0_f32, f32::max)
+        } else {
+            0.0
+        };
+        if media_row && row_hover > 0.0 {
+            let rx = (NOTE_PAD_X - 6.0 * tt.k).max(2.0);
+            let rw = (width - 2.0 * rx).max(1.0);
+            let ry = y - 2.5 * tt.k;
+            let rh = cell_h + 5.0 * tt.k;
+            let row_down = pressed.is_some_and(|(pr, _)| pr == row);
+            let strength = if row_down { 0.045 } else { 0.07 };
+            plate.set_color(with_alpha(theme.text_primary, strength * row_hover));
+            session.fill_rounded_rect(
+                &RoundedRect::uniform(Rect::from_xywh(rx, ry, rw, rh), 10.0 * tt.k),
+                &plate,
+            );
+        }
         let mut x = NOTE_PAD_X;
         // Where the column being drawn starts.
         let mut column_x = x;
@@ -6568,14 +7304,35 @@ impl FenceChrome {
                     session
                         .fill_rounded_rect(&bar(thumb_x - left), own.as_ref().unwrap_or(&accent));
                 }
-                // The thumb grows a little under the pointer.
-                let r = SCRIPT_SLIDER_INSET - 1.5 * (1.0 - hot);
+                // Sleek Windows 11 slider thumb: crisp white circle with subtle rim + accent core.
+                let r = SCRIPT_SLIDER_INSET - 1.0 * (1.0 - hot);
+                let rim = session.create_solid_brush(if theme.mode == crate::theme::ThemeMode::Light {
+                    ColorF::new(0.06, 0.09, 0.16, 0.22)
+                } else {
+                    ColorF::new(0.0, 0.0, 0.0, 0.45)
+                })?;
+                let white = session.create_solid_brush(ColorF::new(1.0, 1.0, 1.0, 1.0))?;
+                session.fill_rounded_rect(
+                    &RoundedRect::uniform(
+                        Rect::from_xywh(thumb_x - r - 0.75, mid - r - 0.75, 2.0 * (r + 0.75), 2.0 * (r + 0.75)),
+                        r + 0.75,
+                    ),
+                    &rim,
+                );
                 session.fill_rounded_rect(
                     &RoundedRect::uniform(
                         Rect::from_xywh(thumb_x - r, mid - r, 2.0 * r, 2.0 * r),
                         r,
                     ),
-                    &primary,
+                    &white,
+                );
+                let core = r * (0.56 + 0.08 * hot);
+                session.fill_rounded_rect(
+                    &RoundedRect::uniform(
+                        Rect::from_xywh(thumb_x - core, mid - core, 2.0 * core, 2.0 * core),
+                        core,
+                    ),
+                    own.as_ref().unwrap_or(&accent),
                 );
                 if cell.clickable {
                     hits.push((row, c, hit));
@@ -6583,7 +7340,9 @@ impl FenceChrome {
                 x += slider_w + gap_after(cell);
                 continue;
             }
-            if let Some(picture) = &cell.image {
+            if let Some(picture) = &cell.image
+                && cell.text.is_empty()
+            {
                 let (mut w, h) = Self::cell_picture_size(picture, cell.width, tt.k);
                 if cell.fill {
                     w = slider_w;
@@ -6601,11 +7360,28 @@ impl FenceChrome {
                         w + 2.0 * pad,
                         h + 2.0 * SCRIPT_ROW_PAD_Y,
                     );
-                    if let Some(color) = fill((row, c), false) {
-                        plate.set_color(color);
-                        session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
+                    if media_row && cell.eq.is_none() {
+                        // Subtle neutral circular hover behind image action button (e.g. muted icon).
+                        let sz = 26.0 * tt.k;
+                        let mid_x = x + w / 2.0;
+                        let mid_y = top + h / 2.0;
+                        let hit_rect = Rect::from_xywh(mid_x - sz / 2.0, mid_y - sz / 2.0, sz, sz);
+                        if hot > 0.0 {
+                            let a = if pressed == Some((row, c)) { 0.13 } else { 0.08 };
+                            plate.set_color(with_alpha(theme.text_primary, a * hot));
+                            session.fill_rounded_rect(&RoundedRect::uniform(hit_rect, sz / 2.0), &plate);
+                        }
+                        hits.push((row, c, hit_rect));
+                    } else {
+                        if !media_row
+                            && let Some(color) = fill((row, c), false)
+                        {
+                            plate.set_color(color);
+                            let pr = if cell.eq.is_some() { 10.0 * tt.k } else { 4.0 };
+                            session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, pr), &plate);
+                        }
+                        hits.push((row, c, plate_rect));
                     }
-                    hits.push((row, c, plate_rect));
                 }
                 // In its own ratio, inside the cell, at the side `align` says.
                 let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
@@ -6620,11 +7396,84 @@ impl FenceChrome {
                         .get_or_upload(session, picture.key, picture.image)
                 {
                     let dx = x + (w - dw) * cell.align;
-                    session.draw_bitmap(
-                        &bitmap,
-                        &Rect::from_xywh(dx, top + (h - dh) / 2.0, dw, dh),
-                        1.0,
-                    );
+                    let dy = top + (h - dh) / 2.0;
+                    session.draw_bitmap(&bitmap, &Rect::from_xywh(dx, dy, dw, dh), 1.0);
+                    if let Some(eq_state) = cell.eq
+                        && matches!(eq_state, "playing" | "muted")
+                    {
+                        let playing = eq_state == "playing";
+                        let is_light = theme.mode == crate::theme::ThemeMode::Light;
+                        let k = tt.k;
+                        // Full-size seamless cutout pill badge shifted further right so the main
+                        // app icon stays clear while keeping the animated waveform prominent.
+                        let bw = 19.0 * k;
+                        let bh = 14.0 * k;
+                        let brad = bh / 2.0; // true smooth stadium pill
+                        let ring = 1.8 * k;
+                        let bx = dx + dw - bw + 7.5 * k;
+                        let by = dy + dh - bh + 2.5 * k;
+                        let cutout_col = if is_light {
+                            let mix = if media_row { 0.07 * row_hover } else { 0.0 };
+                            let v = 1.0 - mix;
+                            ColorF::new(v, v, v, 1.0)
+                        } else {
+                            let mix = if media_row { 0.07 * row_hover } else { 0.0 };
+                            let base = theme.solid_fill;
+                            ColorF::new(
+                                base.r + (1.0 - base.r) * mix,
+                                base.g + (1.0 - base.g) * mix,
+                                base.b + (1.0 - base.b) * mix,
+                                1.0,
+                            )
+                        };
+                        let pill_col = match (playing, is_light) {
+                            (true, true) => ColorF::new(0.086, 0.639, 0.290, 1.0),   // #16a34a
+                            (true, false) => ColorF::new(0.133, 0.773, 0.369, 1.0),  // #22c55e
+                            (false, true) => ColorF::new(0.580, 0.639, 0.722, 1.0),  // #94a3b8
+                            (false, false) => ColorF::new(0.392, 0.455, 0.545, 1.0), // #64748b
+                        };
+                        let cutout_brush = session.create_solid_brush(cutout_col)?;
+                        let pill_brush = session.create_solid_brush(pill_col)?;
+                        let bar_brush = session.create_solid_brush(ColorF::new(1.0, 1.0, 1.0, 0.98))?;
+                        // 1. Clean cutout halo separating badge from icon without any border/shadow.
+                        session.fill_rounded_rect(
+                            &RoundedRect::uniform(
+                                Rect::from_xywh(bx - ring, by - ring, bw + 2.0 * ring, bh + 2.0 * ring),
+                                brad + ring,
+                            ),
+                            &cutout_brush,
+                        );
+                        // 2. Crisp solid pill.
+                        session.fill_rounded_rect(
+                            &RoundedRect::uniform(Rect::from_xywh(bx, by, bw, bh), brad),
+                            &pill_brush,
+                        );
+                        // 3. Three crisp pure-white bouncing equalizer bars.
+                        let bar_w = 2.4 * k;
+                        let gap = 1.9 * k;
+                        let total_w = 3.0 * bar_w + 2.0 * gap;
+                        let start_x = bx + (bw - total_w) / 2.0;
+                        let max_h = bh - 5.2 * k;
+                        let base_y = by + bh - 2.6 * k;
+                        let phases = [0.0_f32, 2.05, 3.85];
+                        let freqs = [6.2_f32, 7.6, 5.4];
+                        for bi in 0..3 {
+                            let frac = if playing {
+                                0.30 + 0.70 * (0.5 + 0.5 * (cell.eq_t * freqs[bi] + phases[bi]).sin())
+                            } else {
+                                0.34
+                            };
+                            let bar_h = (max_h * frac).max(2.2 * k);
+                            let rx = start_x + bi as f32 * (bar_w + gap);
+                            session.fill_rounded_rect(
+                                &RoundedRect::uniform(
+                                    Rect::from_xywh(rx, base_y - bar_h, bar_w, bar_h),
+                                    bar_w / 2.0,
+                                ),
+                                &bar_brush,
+                            );
+                        }
+                    }
                 }
                 x += w + gap_after(cell);
                 continue;
@@ -6632,17 +7481,20 @@ impl FenceChrome {
             let Some(layout) = &layouts[c] else {
                 continue;
             };
-            // A check box takes room before the text.
+            // A check box or an inline favicon takes room before the text.
             let room = if cell.checkbox.is_some() {
                 tt.todo_room()
+            } else if cell.image.is_some() {
+                (14.0 + 4.5) * tt.k
             } else {
                 0.0
             };
             // A column is as wide as its widest cell; a `fill=true` cell takes what is left and
             // ends its text with an ellipsis where it does not fit, as does a column wider than
             // the whole line (a check box's label in a narrow fence).
-            let squeeze = !cell.fill && wrap && group_w[leader[c]] > area;
-            let w = if cell.fill {
+            let fills = cell.fill || cells[leader[c]].fill;
+            let squeeze = !fills && wrap && group_w[leader[c]] > area;
+            let w = if fills {
                 slider_w
             } else if squeeze {
                 area
@@ -6651,7 +7503,7 @@ impl FenceChrome {
             };
             let fitted;
             let mut shown = String::new();
-            let layout = if cell.fill || squeeze {
+            let layout = if fills || squeeze {
                 let format = if cell.bold { &tt.bold } else { &tt.body };
                 shown = self.fit_width(cell.text, format, (w - room).max(1.0));
                 fitted = self.layout_in(
@@ -6688,11 +7540,34 @@ impl FenceChrome {
                     w + 2.0 * pad,
                     line_h + 2.0 * SCRIPT_ROW_PAD_Y,
                 );
-                if let Some(color) = fill((row, c), cell.checked) {
-                    plate.set_color(color);
-                    session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
+                if media_row && is_icon_text(cell.text) {
+                    // Sleek circular hover pill for media-row action icons (no boxy rect, no red pill).
+                    let sz = 26.0 * tt.k;
+                    let mid_x = cx + w / 2.0;
+                    let mid_y = ty + line_h / 2.0;
+                    let circ = RoundedRect::uniform(
+                        Rect::from_xywh(mid_x - sz / 2.0, mid_y - sz / 2.0, sz, sz),
+                        sz / 2.0,
+                    );
+                    if hot > 0.0 {
+                        let a = if pressed == Some((row, c)) { 0.13 } else { 0.08 };
+                        plate.set_color(with_alpha(theme.text_primary, a * hot));
+                        session.fill_rounded_rect(&circ, &plate);
+                    }
+                    hits.push((
+                        row,
+                        c,
+                        Rect::from_xywh(mid_x - sz / 2.0, mid_y - sz / 2.0, sz, sz),
+                    ));
+                } else {
+                    if !media_row
+                        && let Some(color) = fill((row, c), cell.checked)
+                    {
+                        plate.set_color(color);
+                        session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
+                    }
+                    hits.push((row, c, plate_rect));
                 }
-                hits.push((row, c, plate_rect));
             } else if cell.blur || cell.hover {
                 let area = Rect::from_xywh(
                     cx,
@@ -6704,6 +7579,30 @@ impl FenceChrome {
             }
             if let Some(done) = cell.checkbox {
                 todo.draw(tt, session, px, (cx, ty), line_h, done, TodoBoxState::Rest);
+            } else if let Some(picture) = &cell.image {
+                let sz = (14.0 * tt.k).min(line_h);
+                let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
+                let (dw, dh) = if ratio >= 1.0 {
+                    (sz, sz / ratio)
+                } else {
+                    (sz * ratio, sz)
+                };
+                if let Ok(bitmap) =
+                    bitmaps
+                        .borrow_mut()
+                        .get_or_upload(session, picture.key, picture.image)
+                {
+                    session.draw_bitmap(
+                        &bitmap,
+                        &Rect::from_xywh(
+                            cx + (sz - dw) / 2.0,
+                            ty + (line_h - dh) / 2.0,
+                            dw,
+                            dh,
+                        ),
+                        1.0,
+                    );
+                }
             }
             // An icon is centred on the line (it is taller than the text).
             let icon = is_icon_text(cell.text);
@@ -6718,7 +7617,7 @@ impl FenceChrome {
                 } else {
                     &tt.body
                 };
-                let text = if cell.fill || squeeze {
+                let text = if fills || squeeze {
                     shown.as_str()
                 } else {
                     cell.text
@@ -7661,6 +8560,8 @@ mod tests {
             gap: None,
             checkbox: None,
             image: None,
+            eq: None,
+            eq_t: 0.0,
             fill,
             under,
             blur: false,

@@ -429,7 +429,10 @@ impl FenceViewState {
     /// Is the client-pixel point in the title row (the left tab column beside one)? Its
     /// caption and its controls (tabs, the chevron box) are one row for the hover.
     pub(super) fn title_row_at(&self, x_px: i32, y_px: i32) -> bool {
-        if self.tabs_on_rail() {
+        if self.icon_mode && self.rolled_up {
+            let r = window::window_rect(self.hwnd);
+            x_px >= 0 && y_px >= 0 && x_px < (r.right - r.left) && y_px < (r.bottom - r.top)
+        } else if self.tabs_on_rail() {
             x_px >= 0 && x_px < self.content_x
         } else {
             y_px >= 0 && y_px < self.row_h_px()
@@ -840,6 +843,13 @@ impl FenceViewState {
 
     /// The height that shows every row (and the left tab column), with no room limit.
     pub(super) fn wanted_height_px(&self) -> i32 {
+        if self.script.is_some() && self.script_scroll.content_h > 0.0 {
+            // Hug the rendered script/plugin rows snugly (smoothly shrinking/growing from the
+            // bottom edge with no excess whitespace and never leaving rolled expand short).
+            let content_dip = self.script_scroll.band_top + self.script_scroll.content_h + 6.0;
+            let desired = self.open_head_px() + (content_dip * self.scale()).ceil() as i32;
+            return desired.max(self.rail_fit_height_px());
+        }
         let desired = self.desired_height_px(&self.current_layout());
         desired.max(self.rail_fit_height_px())
     }

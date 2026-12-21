@@ -1,205 +1,59 @@
-https://github.com/user-attachments/assets/c827f059-cfd7-4f6a-bed3-8b00411a7220
+# PecoFence Enhanced（二开版）
 
-<p align="center">
-  <strong>A free, open-source Stardock Fences alternative for Windows 11 and 10.</strong><br>
-  Keep files in glass panels, switch projects with tabs, and ask your AI agent to configure the layout, appearance and sorting rules through the built-in CLI.
-</p>
-
-<p align="center">
-  <a href="https://pecofence.jiang.jp/"><strong>Website</strong></a>
-  &nbsp;·&nbsp; <a href="#get-pecofence"><strong>Get PecoFence →</strong></a>
-  &nbsp;·&nbsp; <a href="#your-desktop-configured-by-your-ai"><strong>AI + CLI</strong></a>
-  &nbsp;·&nbsp; <a href="#see-it-in-action">See it in action</a>
-  &nbsp;·&nbsp; <a href="docs/README.md">Documentation</a>
-</p>
-
-<p align="center">
-  <strong>English</strong>
-  &nbsp;·&nbsp; <a href="docs/readme/README.zh-CN.md">简体中文</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.zh-TW.md">繁體中文</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.ja.md">日本語</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.ko.md">한국어</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.de.md">Deutsch</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.fr.md">Français</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.es.md">Español</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.pt-BR.md">Português (Brasil)</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.ru.md">Русский</a>
-  &nbsp;·&nbsp; <a href="docs/readme/README.it.md">Italiano</a>
-</p>
+> **致谢与引用 / Attribution**
+>
+> 本项目基于 **[DayuanJiang/PecoFence](https://github.com/DayuanJiang/PecoFence)**（`v0.5.6`，commit `0f8f73e`，**Apache License 2.0**）二次开发。
+>
+> 保留原项目全部 `LICENSE`、`NOTICE` 与第三方许可声明；原作者的基础功能说明请参阅 [原版中文文档](docs/readme/README.zh-CN.md) 与 [Docs](docs/README.md)。
 
 ---
 
-<a id="ask-your-ai-to-organize-it"></a>
+本仓库主要记录在 **PecoFence `v0.5.6`** 基础上**新增与优化的功能**（重点集中在 **桌面图标模式**、**原生轻量插件体验** 与 **「音频总控」插件**）。
 
-## Your desktop. Configured by your AI
+<p align="center">
+  <img src="plugins/audio-mixer/screenshot.png" alt="音频总控插件预览" width="420">
+</p>
 
-**Built-in CLI. Ready for your AI agent.**
+## 新增与核心改进功能
 
-Tell your AI agent how you want your desktop to work. The bundled `pecofence-cli` lets Claude Code, Codex and Cursor read your current setup and apply changes directly in PecoFence.
+### 1. 原生轻量「音频总控」插件（[`plugins/audio-mixer/`](plugins/audio-mixer/)，v3.10.0）
+- **零 WebView2 / 原生 Direct2D + QuickJS 渲染**：常驻渲染内存约 `100 KB`，不启动任何额外浏览器内核进程。
+- **约 `0.25s` 级实时音频同步**：音频检测线程 `0.15s`、网页标签扫描 `0.25s`、前端轮询 `0.25s`，配合脏检查仅在音频/音量/提示真正变化时重绘，暂停/关闭音频即时响应。
+- **全网任意网站自动适配**：自动增量读取本机 Chromium 浏览器（Chrome / Edge / Brave / Vivaldi）的 `History` 与 `Favicons` SQLite 缓存，免手动逐站适配即可获取小众网站、登录站乃至 `127.0.0.1` 本地服务的真实站点名与高清图标；同时内置 50+ 常见站点规范中文名与前/中/后缀智能标题拆分（如 `QQ音乐`、`哔哩哔哩`、`网易云音乐`、`YouTube`、`抖音` 等）。
+- **精准跳转至真正发声标签页**：多维度打分匹配（`完整 raw_name + 标签序号 + 播放/静音状态`），彻底修复同标题多标签页（静音首页 vs 正在发声播放器页）误跳问题。
+- **全应用静音保留 + 自定义静音图标**：不仅支持浏览器标签，也支持 `QQ音乐` 等全部桌面应用原地静音/取消静音不移除条目；采用自定义透明底暗灰静音 SVG 图标，去除生硬红底，配合柔和圆形悬停底。
+- **极简安静态与无标题栏悬浮卡**：无音频时自动隐藏「正在播放」列表与分隔线，收紧为极简小卡片；有音频时平滑向下撑开，音频消失时从底部向上收紧。
+- **纯白 / 不透明雾感灰一键主题切换**：右上角按钮可在 **纯白** 与 **不透明雾感灰（`#383e48`）** 之间同帧原子切换并自动持久化；右键菜单保留「立即刷新发声列表」与「打开系统音量合成器」。
+- **Windows 11 质感系统主音量滑块**：带防回跳锁定与一键静音，点击「系统声音」直达系统音量合成器。
 
-- **Configure it in your own words.** Change themes, transparency, icon sizes and global settings, or adjust every fence at once.
-- **Organize once. Keep it organized.** Create project fences, arrange icons and add rules that sort new files automatically.
-- **Save a setup you like.** Use snapshots for fence layouts and configuration export/import for settings, rules and layouts.
+### 2. 桌面「图标模式」磁贴组增强
+- 支持将任意栅栏收起为带 **2×2 预览缩略图 + 数量角标** 的桌面快捷磁贴，点击展开，点外部或按 `Esc` 收起。
+- 在设置页新增 **图标模式外观自定义**：预设风格（深色玻璃 / 浅色玻璃 / 极简）、底色风格、透明度、磨砂强度、圆角、图标间距、高光描边、角标样式与位置均支持实时预览。
+- **右键菜单语义优化**：栅栏已处于图标模式时，右键菜单的「图标模式」自动变为 **「切换回栅栏模式」**。
+- **修复磁贴悬停 4 图标偶发闪烁**：在 `FenceWindow::needed_icons()` 中常驻保留磁贴预览尺寸（`24 DIP`）的前 4 张缩略图，避免空闲缓存回收导致悬停闪空白占位框；同时移除磁贴悬停时的重复 `redraw_chrome_only()`。
 
-**Try it with your AI agent**
+### 3. PecoFence 原生渲染与轻量插件宿主增强
+- **新增不透明「雾感灰」表面（`IconTileSurface::MistGray`）**：纯实色 `#383e48`（`Backdrop::Solid`，零透明），配柔白细边；与 `PureWhite` 统一采用 **`16 DIP`** 圆角，避免无标题栏小卡片变成胶囊形。
+- **原子级主题切换接口**：`pf.show({ surface })` 支持轻量插件与内容配色同帧切换并自动持久化到配置，`pf.fence.surface` 启动时自动回传当前表面。
+- **原生 `autoHeight` 支持轻量插件/脚本栅栏**：按真实渲染高度（`band_top + content_h`）动态贴合，避免内容变化后留下大块白边或收起再展开高度不一致。
+- **更流畅的插件定时器与原生控件**：
+  - `crates/plugin-host` 非对齐 `pf.every` 最低间隔从 `1.0s` 放宽至 `0.2s`（对齐定时器保持整秒/整分）；
+  - 媒体行整行一体化圆角悬停卡片、应用图标右下角无缝挖空 3 柱动态波形角标（挖空环自动跟随 `theme.solid_fill`，适配纯白与雾感灰）；
+  - 圆形动作按钮悬停底、图片静音按钮居中对齐与圆形悬停高亮。
 
-Open PecoFence, then paste this request into your AI coding agent:
-
-> Use pecofence-cli to configure my desktop. First read pecofence-cli skill and pecofence-cli describe, then inspect my current settings and fences. Back up my configuration before changes. Switch to dark mode and make all fences more transparent.
-
-The CLI is included. The Microsoft Store edition adds `pecofence-cli` to PATH. With the portable ZIP, give your agent the path to `pecofence-cli.exe`.
-
-<details>
-<summary><strong>Example conversation with a coding agent</strong></summary>
-
-> Put my desktop PDFs in a Docs fence, keep new PDFs there, switch to dark mode and make the fences more transparent.
+## 快速构建与使用
 
 ```powershell
-pecofence-cli config export "$env:USERPROFILE\pecofence-before-ai.json"
-pecofence-cli snapshot save before-cleanup
-pecofence-cli fence create --title Docs
-pecofence-cli rule add --name PDFs --ext pdf --to Docs --index 0
-pecofence-cli rule apply
-pecofence-cli settings set theme dark
-pecofence-cli fence set --all opacity clear
+# 编译主程序
+cargo build --release --bin pecofence
 ```
 
-</details>
+「音频总控」插件部署与使用说明见 [`plugins/audio-mixer/README.md`](plugins/audio-mixer/README.md)。
 
-Built for agents and scripts: `describe` exposes the command catalog and JSON Schemas; `skill` prints the agent guide. JSON results report what changed, and structured application errors help the agent choose its next step.
+## 改动清单与说明
+详细修改记录见 [`FORK-NOTES.md`](FORK-NOTES.md)。
 
-[Get started with the CLI →](docs/CLI.md#start-with-your-ai-agent)
-
-## Give everything a place
-
-<p align="center">
-  <img src="docs/assets/hero-en.png" alt="PecoFence: project folders, a PDF and original design studies in Liquid Glass fences." width="1280">
-</p>
-
-## See it in action
-
-### Find it as you type.
-
-Press **Ctrl + Alt + Space** and type. Matching files and folders in your
-fences show up at once, and **Enter** opens one. Chinese names can be found by pinyin too.
-Everything is a free file search tool: turn on Everything search in Settings, and the whole
-computer is searched as well. The clip uses Press Ctrl twice, which you can choose as the
-shortcut in Settings.
-
-![Pressing Ctrl twice opens Peek with its search box; typing "meet" lists Meeting notes.docx from a fence, then two files Everything found on the computer; the down arrow picks one and Enter opens it.](docs/assets/search.gif)
-
-### The right folder in Open and Save dialogs.
-
-In an Open or Save dialog, switch to File Explorer and back, and the dialog jumps to the folder
-open there. **Ctrl+G** jumps there too, and a click on a folder fence goes to that fence's folder.
-It is off by default, and PecoFence offers it the first time it can help. Even with it off,
-**Enter** on a Peek search result works with the dialog: an Open dialog opens the file, a Save
-dialog goes to its folder.
-
-![An Open dialog in Documents jumps to the Contracts folder open in File Explorer after a click there and back, then to Designs after a click on that folder fence.](docs/assets/dialog-jump.gif)
-
-### One fence. Multiple workspaces.
-
-Keep related fences together as tabs. Switch from Project to Ideas in a click,
-then drag a tab out when you want the extra room.
-
-![Merging two fences into tabs, switching between Project and Ideas, then dragging a tab out into its own fence.](docs/assets/tabs.gif)
-
-### Your desktop, one shortcut away.
-
-Press **Ctrl + Alt + Space** to bring your fences above the current application.
-Grab what you need, then press **Esc** to return.
-
-![Peek brings your fences above an application; a click outside or opening a file returns to it.](docs/assets/peek.gif)
-
-### A fence that fills itself.
-
-A smart fence shows the live result of a saved search. Pick a template such as
-**Downloads of the last 7 days** and click **Create**: new files that match show up by
-themselves, and the files stay where they are.
-
-![New smart fence… in a fence's menu opens a small window; the template Downloads of the last 7 days fills in the conditions; Create puts a fence with six files on the desktop, and a new download appears in it by itself.](docs/assets/smart.gif)
-
-### Notes, to-dos and more from the plugin store.
-
-Open **Settings → Tools** and install what you need: notes, a clock, the weather, a to-do list,
-a countdown, PC status, clipboard history and more. A plugin can only do what it lists, and every
-version is checked automatically and reviewed. Notes and clocks from earlier versions become
-plugins by themselves, and your own script can still show what it prints.
-
-![Settings → Tools lists the plugins of the store and what each one does; on the desktop, the fence of the To-do plugin holds two tasks, one of them ticked.](docs/assets/plugins.png)
-
-More in the manual: [a set of fences for each virtual desktop](https://pecofence.jiang.jp/manual/#vdesk) ([GIF](docs/assets/vdesk.gif)),
-[desktop icons that stay where you put them](https://pecofence.jiang.jp/manual/#free-place) ([GIF](docs/assets/free-place.gif)) and
-[Ctrl+Z to take back the last step](https://pecofence.jiang.jp/manual/#undo) ([GIF](docs/assets/undo.gif)).
-
-<sub>Animations from the <a href="https://pecofence.jiang.jp/manual/">user manual</a>. GIFs loop automatically.</sub>
-
-## Small details that add up
-
-| Feature | What you get |
-| :--- | :--- |
-| **AI + CLI** | `pecofence-cli`: **Configure it in your own words.** Change themes, transparency, icon sizes and global settings, or adjust every fence at once. |
-| **Less sorting** | Rules for file types, extensions, names, wildcards, shortcut targets, time and size. New files find their fence automatically. |
-| **Smart fences** | A fence that shows the live result of a search, such as the downloads of the last 7 days or every file over 1 GB. The files stay where they are. Press Ctrl+F in a folder fence or smart fence to filter it as you type. |
-| **A set for each virtual desktop** | Each Windows virtual desktop can have its own fences. Switch desktops, and the fences of that desktop fade in. |
-| **Glass that fits your desktop** | Fluent and Liquid Glass themes, light/dark modes, per-fence colors, opacity and icon tinting. |
-| **Familiar file handling** | File Explorer context menus, drag and drop, copy/paste, multi-select, thumbnails and icon/list/details views. |
-| **Keep folders close** | Put a live folder on your desktop. Browse subfolders and see changes as they happen. The mouse's back button goes up a folder and forward goes back in. |
-| **Space when you need it** | Roll a fence up to its title. Hover to expand. Lock a layout you like. Double-click the desktop to hide your fences. Double-click again to bring them back. |
-| **Tools from the plugin store** | Notes, a clock, the weather, to-dos, a countdown, PC status, clipboard history and more, installed in Settings → Tools. A plugin can only do what it lists, every version is checked automatically and reviewed, and an update that asks for nothing new installs by itself. Your own scripts still show what they print. [Write your own plugin](https://github.com/DayuanJiang/PecoFence-plugins) |
-| **A way back** | Layout snapshots, daily backups, configuration import/export and swapping fences between displays. |
-| **Find a setting** | Type in the box at the top of Settings (Ctrl+F) to find any setting by its words, by pinyin in a Chinese interface, or by a common other name such as startup, hotkey or dark mode. |
-| **A small footprint** | A native Rust application that uses only about 2 to 5 MB of memory at rest in Task Manager. The WebView2 settings panel loads on demand. |
-
-Automatic sorting rules keep files in their original locations. File moves you
-initiate work like they do in File Explorer.
-
-[Explore the complete feature list →](docs/FEATURES.md)
-
-## Get PecoFence
-
-<a href="https://apps.microsoft.com/detail/9MV6WG3XNWSX?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft Store" width="200"></a>
-
-The Microsoft Store edition is signed by Microsoft, updates automatically and never shows a SmartScreen prompt. The same app also comes as:
-
-- **Portable ZIP**: download `pecofence-v<version>-x64-portable.zip` from this repository's **Releases** page, extract the **whole ZIP** into a folder and run `pecofence.exe`.
-- **Installer**: `pecofence-v<version>-x64-setup.exe` on the same page installs PecoFence for your Windows user, with a Start menu entry and an uninstaller.
-- **winget**: `winget install DayuanJiang.PecoFence` installs the portable build and skips the SmartScreen prompt.
-
-<details>
-<summary><strong>Requirements, configuration and a few useful notes</strong></summary>
-
-- Windows 10 1809 or later (the Microsoft Store edition: 2004 or later), or Windows 11 22H2 or later. Settings needs the Microsoft Edge WebView2 Runtime. Windows 11 includes it; on Windows 10 install it from Microsoft if Settings does not open.
-- The first launch creates four fences in your selected language: Programs, Folders, Files and documents, and Desktop. Windows desktop icons are restored when you exit.
-- Configuration lives in `%APPDATA%\PecoFence\config.json`. Launch with `--portable` to keep it in a `config` folder beside the executable.
-- The ZIP and the installer are unsigned. If Windows SmartScreen appears on first launch, choose **More info → Run anyway**.
-
-[Portable edition guide](docs/PORTABLE.md) · [Language guide](docs/LOCALIZATION.md) · [Windows installer guide](docs/INSTALLER.md)
-
-</details>
-
-## Build it. Make it yours.
-
-PecoFence is Apache 2.0 licensed, and contributions are welcome, from a sharper translation
-to a better desktop interaction.
-
-[Contribute](CONTRIBUTING.md) · [Improve a translation](docs/LOCALIZATION.md) · [Development guide](docs/DEVELOPMENT.md)
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- Committers and reviewers: [Dayuan Jiang](https://github.com/DayuanJiang)
-- Approvers: [Dayuan Jiang](https://github.com/DayuanJiang)
-
-Only the files that GitHub Actions builds from a version tag of this repository are signed, and every signing request is approved by hand.
-
-**Privacy:** PecoFence checks GitHub for updates and sends [usage statistics](docs/USAGE_STATS.md) to the PecoFence service. Both can be switched off in **Settings › About**. The update check contacts the GitHub API and, only when GitHub does not answer, the PecoFence website (pecofence.jiang.jp). It sends nothing but the request itself, which names the PecoFence version. A message you send from **Feedback** goes to the PecoFence feedback service. The Settings window runs on Microsoft Edge WebView2, which follows the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement).
-
----
-
-**Made for a desktop you enjoy coming back to.**  
-[Apache License 2.0](LICENSE) · [Third-party notices](third_party/README.md)
-
-Thanks to the [LINUX DO](https://linux.do) community.
+## 开源许可与上游引用
+- 本项目继续采用 **Apache License 2.0**（详见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)）。
+- 原项目：**[DayuanJiang/PecoFence](https://github.com/DayuanJiang/PecoFence)**（`v0.5.6`，Copyright 2026 PecoFence contributors）。
+- 第三方组件保留各自原有许可证（详见 `third_party/README.md`）。

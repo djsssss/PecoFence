@@ -125,6 +125,7 @@ impl App {
                 &fence.title,
                 shown.kind == FenceKind::Inbox,
                 fence.rolled_up,
+                fence.icon_mode,
                 fence.expand_upward,
                 fence.bottom_anchored,
                 shown.view.icon_size,
@@ -308,6 +309,7 @@ impl App {
             return;
         };
         w.set_locked(f.locked);
+        w.set_icon_mode(f.icon_mode);
         // The flag only: a window rolled up at rest is where its saved rect says (the callers
         // that change it place the window from the state afterwards).
         w.set_expand_upward(f.expand_upward);

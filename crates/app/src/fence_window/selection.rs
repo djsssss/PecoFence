@@ -744,8 +744,9 @@ impl FenceViewState {
             self.queue.push(Command::PointerLeftFence(self.active));
         }
         self.sync_idle_fade(Instant::now());
-        // A locked fence shows its lock glyph while the pointer is over it.
-        if self.title_on_hover() || self.is_clear() || self.locked {
+        // A locked fence shows its lock glyph while the pointer is over it. Resting icon-mode
+        // tiles already handle their own hover redraws in `nc.rs`, so skip the duplicate redraw.
+        if !self.as_tile() && (self.title_on_hover() || self.is_clear() || self.locked) {
             let _ = self.redraw_chrome_only();
         }
         // 图标融入背景: the icons of the fence the pointer is in show as they are.

@@ -2733,6 +2733,7 @@ impl App {
                 hide_count_and_chevron: std::cell::Cell::new(
                     state.config.settings.roll_up.hide_count_and_chevron,
                 ),
+                icon_tile: std::cell::Cell::new(state.config.settings.icon_tile.clamped()),
                 compact_rolled: std::cell::Cell::new(state.config.settings.roll_up.compact_rolled),
                 wheel_lines: std::cell::Cell::new(sysparams::wheel_scroll_lines()),
                 drag_beside: std::cell::RefCell::new(None),

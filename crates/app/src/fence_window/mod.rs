@@ -7,7 +7,7 @@ use crate::anchor::{self, AnchorCell};
 use crate::commands::{
     Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
     WM_APP_FADE_DONE, WM_APP_SCRIPT_PICTURE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL,
-    WM_APP_TAB_SWAP_DONE, WM_APP_UNMINIMIZE, WM_APP_ZOOM_PRESS,
+    WM_APP_TAB_SWAP_DONE, WM_APP_TILE_PRESS, WM_APP_UNMINIMIZE, WM_APP_ZOOM_PRESS,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{
@@ -122,6 +122,7 @@ mod frame;
 mod group;
 mod handler;
 mod hit;
+mod icon_mode;
 mod items;
 mod note_text;
 mod render;
@@ -147,6 +148,7 @@ use self::consts::*;
 use self::dnd::*;
 use self::group::*;
 use self::hit::*;
+use self::icon_mode::*;
 use self::items::*;
 use self::note_text::TodoDrag;
 use self::render::*;
@@ -218,6 +220,8 @@ pub struct Behavior {
     pub switch_tab_on_hover: std::cell::Cell<bool>,
     /// No rolled item count and no roll chevron (`rollUp.hideCountAndChevron`).
     pub hide_count_and_chevron: std::cell::Cell<bool>,
+    /// 图标模式实时外观参数 (`iconTile`).
+    pub icon_tile: std::cell::Cell<pecofence_core::IconTileSettings>,
     /// A rolled fence only as wide as its title row needs (`rollUp.compactRolled`).
     pub compact_rolled: std::cell::Cell<bool>,
     /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch; `u32::MAX` (`WHEEL_PAGESCROLL`) = one
@@ -864,6 +868,8 @@ pub struct ScriptCellView {
     /// A picture in the cell (`image=`), `image_height` tall at most (DIPs).
     pub image: Option<String>,
     pub image_height: f32,
+    /// Optional animated equalizer badge drawn over the bottom-right corner of the image.
+    pub eq: Option<String>,
     pub fill: bool,
     pub under: bool,
     /// A plugin cell's id, and whether its text or picture is blurred until the pointer is on it.
